@@ -1,0 +1,32 @@
+name: Security
+
+on:
+  pull_request:
+    branches: [main]
+  schedule:
+    # Every Monday at 03:30 UTC (9:00 AM IST), to catch new advisories even
+    # in weeks without any pull requests
+    - cron: '30 3 * * 1'
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  npm-audit:
+    name: Audit dependencies
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Set up Node.js 22.x
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22.x
+
+      # Checks production dependencies against known advisories and fails on
+      # high or critical ones. Dev dependencies never reach the server.
+      - name: Check for vulnerable dependencies
+        run: npm audit --omit=dev --audit-level=high
