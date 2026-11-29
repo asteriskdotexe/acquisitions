@@ -70,6 +70,29 @@ jobs:
           cache-from: type=gha #GitHub's own cache storage for Actions
           cache-to: type=gha,mode=max
 
+      # Report only: lists HIGH and CRITICAL findings that have a fix, but
+      # never fails the job. Known findings are in the npm bundled with the
+      # Node base image, which the app doesn't use at runtime.
+      - name: Scan image for vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ secrets.DOCKER_USERNAME }}/acquisitions@${{ steps.build.outputs.digest }}
+          version: v0.76.2
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: '0'
+          output: trivy-report.txt
+
+      - name: Add scan results to summary
+        run: |
+          {
+            echo "## Image scan (Trivy)"
+            echo ""
+            echo '```'
+            cat trivy-report.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Add summary
         env:
           TAGS: ${{ steps.meta.outputs.tags }}
