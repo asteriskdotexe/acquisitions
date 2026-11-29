@@ -75,6 +75,9 @@ jobs:
       # Node base image, which the app doesn't use at runtime.
       - name: Scan image for vulnerabilities
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          # Only the tables of findings, not a row for every package.json
+          TRIVY_TABLE_MODE: detailed
         with:
           image-ref: ${{ secrets.DOCKER_USERNAME }}/acquisitions@${{ steps.build.outputs.digest }}
           version: v0.76.2
@@ -88,9 +91,13 @@ jobs:
           {
             echo "## Image scan (Trivy)"
             echo ""
+            echo "<details><summary>HIGH and CRITICAL findings with a fix (report only)</summary>"
+            echo ""
             echo '```'
             cat trivy-report.txt
             echo '```'
+            echo ""
+            echo "</details>"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Add summary
