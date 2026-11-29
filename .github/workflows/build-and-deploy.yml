@@ -21,9 +21,13 @@ jobs:
     name: Lint and Format
     uses: ./.github/workflows/lint-and-format.yml
 
+  security:
+    name: Security
+    uses: ./.github/workflows/security.yml
+
   docker:
     name: Build and push production image
-    needs: [tests, lint]
+    needs: [tests, lint, security]
     runs-on: ubuntu-latest
 
     steps:
