@@ -2,14 +2,64 @@
 
 A REST API for an acquisitions marketplace. Users list businesses for sale, other users make offers on them, and sellers accept or reject those offers. Accepting an offer marks the listing as sold and rejects the other open offers in a single transaction.
 
+It runs on AWS at **https://acquisitions.duckdns.org** (`/health` shows it's up), deployed by a GitHub Actions pipeline onto infrastructure defined in Terraform.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  dev[Developer] -->|pull request| gh[GitHub]
+  gh -->|on PRs| checks[Tests, Lint, Security audit, Terraform plan]
+  gh -->|merge to main| pipe[Build and Deploy]
+  pipe -->|push image| hub[(Docker Hub)]
+  pipe -->|migrations| neon[(Neon Postgres)]
+  user[Browser] -->|HTTPS| caddy
+  subgraph aws["AWS ap-south-1"]
+    ssm[SSM Parameter Store]
+    subgraph ec2["EC2 t3.micro"]
+      caddy[Caddy: TLS, reverse proxy] --> app[App container]
+    end
+    cw[CloudWatch logs and alarms] --> sns[SNS email]
+  end
+  pipe -->|OIDC, then SSM Run Command| ec2
+  hub -->|pull image| ec2
+  ssm -->|secrets| ec2
+  app --> neon
+  app -->|logs| cw
+```
+
+### How it fits together
+
+**From code to production**
+
+1. A pull request into `main` runs the tests, ESLint, Prettier and `npm audit`, plus a Terraform plan if `infra/` changed.
+2. Merging it starts Build and Deploy. The checks run again on the merged code, then the image is built, pushed to Docker Hub and scanned with Trivy.
+3. The deploy job waits for manual approval in the `production` environment.
+4. Once approved, it logs into AWS through OIDC with the deploy role, so no AWS keys are stored in GitHub.
+5. It runs the database migrations against production, reading `DATABASE_URL` from SSM Parameter Store.
+6. It tells the instance to deploy the new image through SSM Run Command. The instance loads the app's secrets from Parameter Store, pulls the image and replaces the container.
+7. It checks `/health`. If the deploy or the health check fails, it redeploys the image that was running before.
+
+**A user request**
+
+1. The browser connects over HTTPS to Caddy on the instance.
+2. Caddy decrypts it and forwards it over a private Docker network to the app container, which isn't reachable from outside.
+3. The app reads and writes data in Neon Postgres.
+4. The app's logs go to CloudWatch Logs. An error in the logs, or a failed instance status check, triggers an alarm that sends an email through SNS.
+
 ## DevOps highlights
 
-- **Docker multi-stage build:** one Dockerfile with a `development` target (hot reload) and a `production` target that has only production dependencies, runs as a non-root user and has a `/health` health check.
-- **CI/CD pipeline:** every pull request to `main` or `staging` runs ESLint, Prettier and the Jest suite. Merging to `main` builds the production image and publishes it to Docker Hub, tagged `latest`, with the commit SHA and with a timestamp.
-- **Neon environments:** a production database, a long-lived staging branch, and short-lived development branches created by Neon Local. Migrations are generated with drizzle-kit, applied to staging during development, and applied to production by the deploy pipeline before the new container starts.
-- **Secrets kept out of the repo:** env files are git-ignored and `.env.example` holds placeholders only. CI reads Docker Hub credentials from GitHub secrets, and the app refuses to start in production without `JWT_SECRET`.
-- **Tests with no external dependencies:** the database and Arcjet are mocked, so the suites run in CI with no database, network access or real credentials.
-- **Coming next:** deploying to AWS, with the infrastructure defined in Terraform.
+- **Infrastructure as code:** Terraform defines the VPC, subnet, internet gateway, security group, IAM roles, the EC2 instance, CloudWatch logging and alarms. State lives in a versioned, encrypted S3 bucket with S3-native locking. A separate `bootstrap` stack creates that bucket and the GitHub OIDC roles.
+- **No long-lived AWS keys:** GitHub Actions logs into AWS through OIDC. The deploy role only works for jobs in the `production` environment of this repository, and the plan role only for its pull requests.
+- **CI/CD with an approval gate:** every pull request runs tests, ESLint, Prettier, a dependency audit and (for `infra/` changes) `terraform fmt`, `validate` and `plan`. Merging to `main` builds and pushes the image, then waits for manual approval before deploying.
+- **Automatic rollback:** before deploying, the pipeline records the running image by its registry digest. If the deploy or the health check fails, it puts that exact image back and checks health again.
+- **Migrations in the pipeline:** Drizzle migrations run against production before the new container starts. If they fail, the old version keeps running.
+- **HTTPS:** Caddy terminates TLS with a Let's Encrypt certificate it renews itself, and redirects HTTP to HTTPS. The app container has no published port, so only Caddy can reach it. On first boot the server points its DuckDNS name at its own public IP.
+- **Secrets in SSM Parameter Store:** the server reads them at deploy time into a root-only env file. Nothing secret is in the repo, the image or Terraform state.
+- **Hardened instance:** no SSH (managed through SSM Session Manager), IMDSv2 required with a hop limit of 1 so containers can't read the instance role's credentials, an encrypted root volume, and IAM policies scoped to single resources where possible.
+- **Monitoring:** container logs go to CloudWatch Logs. Alarms email through SNS when the app logs an error or the instance fails a status check.
+- **Supply chain checks:** `npm audit` blocks deploys on high or critical vulnerabilities in production dependencies, and runs weekly. Trivy scans every image (report only for now). The Trivy action is pinned by commit SHA.
+- **Docker multi-stage build:** one Dockerfile with a `development` target (hot reload) and a `production` target that has only production dependencies, runs as a non-root user and has a health check.
 
 ## Tech stack
 
@@ -23,6 +73,9 @@ A REST API for an acquisitions marketplace. Users list businesses for sale, othe
 | Logging               | Winston, Morgan                                             |
 | Testing               | Jest, Supertest                                             |
 | Delivery              | Docker (multi-stage image), Docker Compose, GitHub Actions  |
+| Infrastructure        | Terraform, AWS (VPC, EC2, IAM, SSM, CloudWatch, SNS, S3)    |
+| HTTPS                 | Caddy, Let's Encrypt, DuckDNS                               |
+| Supply chain          | npm audit, Trivy                                            |
 
 ## Features
 
@@ -36,7 +89,7 @@ A REST API for an acquisitions marketplace. Users list businesses for sale, othe
 
   If another request changes the deal or the listing at the same moment, the whole transaction is rolled back and the API returns `409`. Deals are never deleted; they're kept as history.
 
-- **Rate limiting by role.** Arcjet limits each client to 5 requests per minute as a guest, 10 as a signed-in user and 20 as an admin. On top of that, a base rule in `src/config/arcjet.js` allows every client at most 5 requests per 2 seconds. Over either limit, the API returns `429 Too Many Requests` with a `Retry-After: 60` header. Arcjet also blocks common attacks (shield) and automated clients with `403`, though search-engine crawlers and link-preview bots are allowed.
+- **Rate limiting by role.** Arcjet limits each client to 5 requests per minute as a guest, 10 as a signed-in user and 20 as an admin. On top of that, a base rule in `src/config/arcjet.js` allows every client at most 5 requests per 2 seconds. Over either limit, the API returns `429 Too Many Requests` with a `Retry-After` header set to when Arcjet's limit resets (60 seconds if it isn't known). Arcjet also blocks common attacks (shield) and automated clients with `403`, though search-engine crawlers and link-preview bots are allowed.
 - **Global error handler.** Errors return JSON and never include stack traces or internal error messages:
 
   | Cause                      | Status      | Body                                   |
@@ -52,11 +105,11 @@ All bodies are JSON. "Signed in" means a valid `token` cookie from sign-up or si
 
 ### General
 
-| Method | Path      | Who    | Description                                                   |
-| ------ | --------- | ------ | ------------------------------------------------------------- |
-| GET    | `/`       | Anyone | Plain-text greeting                                           |
-| GET    | `/health` | Anyone | Status, timestamp and uptime, used by the Docker health check |
-| GET    | `/api`    | Anyone | Confirms the API is running                                   |
+| Method | Path      | Who    | Description                                                                           |
+| ------ | --------- | ------ | ------------------------------------------------------------------------------------- |
+| GET    | `/`       | Anyone | Plain-text greeting                                                                   |
+| GET    | `/health` | Anyone | Status, timestamp and uptime, used by the Docker health check and the deploy pipeline |
+| GET    | `/api`    | Anyone | Confirms the API is running                                                           |
 
 ### Auth: `/api/auth`
 
@@ -115,7 +168,11 @@ src/
   utils/          JWT, cookie and validation-error helpers
 drizzle/          generated SQL migrations
 tests/            Jest and Supertest suites
-scripts/          dev-setup.sh
+scripts/          dev-setup.sh, and run-on-server.sh (runs a command on the server through SSM)
+infra/
+  bootstrap/      state bucket, GitHub OIDC provider, deploy and plan roles (local state)
+  app/            network, instance, IAM, logging and alarms (state in S3)
+.github/workflows/ CI/CD workflows
 ```
 
 ## Environments and database
@@ -138,7 +195,7 @@ More detail on the Docker setup is in [README.docker.md](README.docker.md).
 
 ### Prerequisites
 
-- Node.js 20 or later and npm
+- Node.js 22 and npm
 - Docker Desktop (or Docker Engine with Compose)
 - A Neon project with a staging branch, plus a Neon API key
 - An Arcjet key
@@ -181,7 +238,11 @@ More detail on the Docker setup is in [README.docker.md](README.docker.md).
    npm test
    ```
 
-   The test script sets environment variables inline, so it needs a POSIX shell. On Windows, npm must be configured to run scripts with Git Bash.
+   The test script sets environment variables inline, so it needs a POSIX shell. On Windows, npm must be configured to run scripts with Git Bash:
+
+   ```powershell
+   npm config set script-shell "C:\Program Files\Git\bin\bash.exe"
+   ```
 
 ### Useful scripts
 
@@ -195,27 +256,97 @@ More detail on the Docker setup is in [README.docker.md](README.docker.md).
 
 ## CI/CD
 
-| Workflow                                  | Runs on                                                                                    | What it does                                                                                       |
-| ----------------------------------------- | ------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------- |
-| Lint and Format (`lint-and-format.yml`)   | Pull requests to `main` and `staging`, pushes to `staging`, and called by Build and Deploy | Runs ESLint and the Prettier check, and adds annotations for problems                              |
-| Tests (`tests.yml`)                       | Pull requests to `main` and `staging`, pushes to `staging`, and called by Build and Deploy | Runs Jest with coverage, uploads the coverage report and adds a summary to the run                 |
-| Build and Deploy (`build-and-deploy.yml`) | Pushes to `main`, or a manual run                                                          | Runs tests and lint, builds and pushes the production image, then deploys it to EC2 after approval |
+| Workflow                                  | Runs on                                                                                    | What it does                                                                                              |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------- |
+| Lint and Format (`lint-and-format.yml`)   | Pull requests to `main` and `staging`, pushes to `staging`, and called by Build and Deploy | Runs ESLint and the Prettier check, and adds annotations for problems                                     |
+| Tests (`tests.yml`)                       | Pull requests to `main` and `staging`, pushes to `staging`, and called by Build and Deploy | Runs Jest with coverage, uploads the coverage report and adds a summary to the run                        |
+| Security (`security.yml`)                 | Pull requests to `main`, every Monday at 03:30 UTC, and called by Build and Deploy         | Runs `npm audit` on production dependencies and fails on high or critical findings                        |
+| Terraform (`terraform.yml`)               | Pull requests to `main` that change `infra/`                                               | `terraform fmt -check` and `validate` for both stacks, then `plan` for `infra/app` with a read-only role  |
+| Build and Deploy (`build-and-deploy.yml`) | Pushes to `main`, or a manual run                                                          | Runs tests, lint and the audit, builds, pushes and scans the image, then deploys it to EC2 after approval |
 
 The usual flow:
 
 1. Work on a feature branch, for example `feature/deals`.
-2. Open a pull request into `main` (or `staging`). The Lint and Format and Tests workflows run on the pull request.
+2. Open a pull request into `main`. Tests, Lint and Format, and Security run on it, plus Terraform if `infra/` changed.
 3. When the checks pass, merge it.
 4. The merge to `main` triggers Build and Deploy:
-   1. Tests and lint run again on the merged code.
-   2. If both pass, the image is built for `linux/amd64` and pushed as `<DOCKER_USERNAME>/acquisitions`, tagged `latest`, `main`, `sha-<short commit SHA>` and `prod-<timestamp>`.
+   1. Tests, lint and the dependency audit run again on the merged code.
+   2. If all pass, the image is built for `linux/amd64` and pushed as `<DOCKER_USERNAME>/acquisitions`, tagged `latest`, `main`, `sha-<short commit SHA>` and `prod-<timestamp>`. Trivy then scans it and adds the findings to the run summary.
    3. The deploy job waits for approval in the `production` environment.
-   4. Once approved, it assumes an AWS role through OIDC, runs `npm run db:migrate` against the production database, then runs `deploy-app` on the EC2 instance through SSM Run Command with the `sha-` image, and checks `/health`.
+   4. Once approved, it assumes the deploy role through OIDC, finds the running instance tagged `acquisitions-app` and records the digest of the image it's running.
+   5. It runs `npm run db:migrate` against the production database, then runs `deploy-app` on the instance through SSM Run Command with the `sha-` image, and checks `https://acquisitions.duckdns.org/health`.
+   6. If the deploy or the health check fails, it runs `deploy-app` with the recorded digest and checks health again. The run still ends as failed, so the bad release is visible.
 
-The workflow needs:
+The workflows need:
 
-- Repository secrets `DOCKER_USERNAME` and `DOCKER_PASSWORD`. Use a Docker Hub access token as the password.
-- A `production` environment with a required reviewer, deployments limited to `main`, and the variable `AWS_DEPLOY_ROLE_ARN` set to the role created in `infra/bootstrap`.
+- Repository secrets `DOCKER_USERNAME` and `DOCKER_PASSWORD` (a Docker Hub access token), and `ALERT_EMAIL` for the Terraform plan.
+- A repository variable `AWS_PLAN_ROLE_ARN`, set to the `github_plan_role_arn` output of `infra/bootstrap`.
+- A `production` environment with a required reviewer, deployments limited to `main`, and the variable `AWS_DEPLOY_ROLE_ARN` set to the `github_deploy_role_arn` output of `infra/bootstrap`.
+
+## Infrastructure
+
+Everything runs in `ap-south-1`, in two Terraform stacks:
+
+| Stack             | Creates                                                                                                                                                                             | State                      |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
+| `infra/bootstrap` | The S3 state bucket (versioned, encrypted, public access blocked), the GitHub OIDC provider, the deploy role and the read-only plan role                                            | Local file, created once   |
+| `infra/app`       | VPC, public subnet, internet gateway, route table, security group (80 and 443 in), instance role, `t3.micro` Amazon Linux 2023 instance, CloudWatch log group, alarms and SNS topic | S3, with S3-native locking |
+
+```mermaid
+flowchart LR
+  user[Browser] -->|HTTPS| igw
+  gha[GitHub Actions] --> oidc
+  subgraph region["AWS ap-south-1"]
+    subgraph vpc["VPC 10.0.0.0/16"]
+      igw[Internet gateway]
+      subgraph subnet["Public subnet 10.0.1.0/24, ap-south-1a"]
+        subgraph sg["Security group: 80 and 443 in, all out"]
+          ec2[EC2 t3.micro]
+        end
+      end
+    end
+    role[Instance role]
+    params[SSM Parameter Store]
+    logs[CloudWatch Logs]
+    alarms[CloudWatch alarms]
+    sns[SNS topic]
+    oidc[GitHub OIDC provider]
+    deploy[Deploy role]
+    plan[Read-only plan role]
+    state[(S3 state bucket)]
+  end
+  igw --> ec2
+  ec2 -.-> role
+  role -->|read secrets| params
+  role -->|write logs| logs
+  logs -->|error metric filter| alarms
+  ec2 -->|status checks| alarms
+  alarms --> sns
+  sns -->|email| inbox[Alert email]
+  oidc -->|production environment| deploy
+  oidc -->|pull requests| plan
+  deploy -->|read DATABASE_URL| params
+  deploy -->|SSM Run Command| ec2
+  plan -->|read state| state
+```
+
+On first boot, the instance's `user_data` installs Docker, points the DuckDNS name at the instance, creates a private Docker network, installs the `deploy-app` script, starts the app and starts Caddy in front of it.
+
+### Setting it up from scratch
+
+1. Apply `infra/bootstrap` once from your machine (`terraform init`, then `terraform apply`).
+2. Create the parameters the server reads, as `SecureString`:
+   - `/acquisitions/prod/DATABASE_URL`, `/acquisitions/prod/JWT_SECRET`, `/acquisitions/prod/ARCJET_KEY` (loaded into the app)
+   - `/acquisitions/infra/DUCKDNS_TOKEN` (used only at boot, never given to the app)
+3. Copy `infra/app/terraform.tfvars.example` to `terraform.tfvars` (git-ignored) and set `alert_email`.
+4. Apply `infra/app`, and confirm the SNS subscription email so alarms can reach you.
+5. Add the GitHub secrets, variables and `production` environment listed under [CI/CD](#cicd).
+
+### Design choices
+
+- **One instance in a public subnet, no load balancer or NAT gateway.** It keeps the project within the free tier. The security group only allows 80 and 443, and the app itself isn't published. For production traffic the usual layout would be a load balancer in public subnets, instances in private subnets across two Availability Zones, and a NAT gateway.
+- **Apply stays manual.** CI plans infrastructure changes with a read-only role. Applying from CI would need a role with write access to the account.
+- **Migrations aren't rolled back.** A rollback restores the previous image only, so migrations must stay backward compatible (add first, remove in a later release).
 
 ## Testing
 
@@ -234,7 +365,7 @@ The tests need no database or network. Each suite mocks the database config and 
 
 ## Roadmap
 
-- Deploy to AWS, with the infrastructure defined in Terraform
-- Add a deploy job to the pipeline with a manual approval step before production
 - Run the app on Kubernetes
-- Add monitoring and alerting
+- Remove npm from the production image, then make the Trivy scan blocking
+- Pagination and indexes for the list endpoints, soft delete for listings and users
+- Integration tests against a real Neon branch

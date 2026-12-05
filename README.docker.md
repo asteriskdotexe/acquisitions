@@ -1,6 +1,6 @@
 # Running Acquisitions with Docker + Neon
 
-This app connects to Postgres through [Neon](https://neon.tech). Locally, it talks to **Neon Local**, a Docker proxy that spins up a real, ephemeral Neon branch for you. In production, it talks straight to your **Neon Cloud** database. Nothing about the application code changes between the two, only which `DATABASE_URL` it gets.
+This app connects to Postgres through [Neon](https://neon.com). Locally, it talks to **Neon Local**, a Docker proxy that spins up a real, ephemeral Neon branch for you. In production, it talks straight to your **Neon Cloud** database. The application code is the same in both; only the `DATABASE_URL` it gets changes.
 
 ## How the two environments differ
 
@@ -19,18 +19,20 @@ This app connects to Postgres through [Neon](https://neon.tech). Locally, it tal
 ### Prerequisites
 
 - Docker and Docker Compose installed
+- Node.js 22 and npm, with dependencies installed (`npm install`), because migrations run on your host
 - A Neon account and project ([console.neon.tech](https://console.neon.tech))
 - Your Neon **API key** (Account Settings → API Keys) and **Project ID** (Project Settings → General)
+- An Arcjet key
 
 ### Setup
 
-1. Copy the template and fill in your Neon credentials:
+1. Create `.env.development` from the template (it's git-ignored):
 
    ```bash
-   cp .env.development .env.development.local   # optional, if you prefer not to edit the tracked template
+   cp .env.example .env.development
    ```
 
-   Open `.env.development` (or your local copy) and fill in:
+   Open `.env.development` and set these. The three Neon values aren't in the template, so add them:
 
    ```
    NEON_API_KEY=your_api_key_here
@@ -39,7 +41,7 @@ This app connects to Postgres through [Neon](https://neon.tech). Locally, it tal
    ARCJET_KEY=your_arcjet_key_here
    ```
 
-   You don't need to set `DATABASE_URL` here, `docker-compose.dev.yml` points it at the Neon Local container automatically.
+   You don't need to set `DATABASE_URL` here. `docker-compose.dev.yml` points it at the Neon Local container, and its value overrides anything in this file.
 
    Also create `.env` with `DATABASE_URL` set to your **staging** branch's connection string. It is only used on your host, to run migrations in step 2.
 
@@ -50,10 +52,10 @@ This app connects to Postgres through [Neon](https://neon.tech). Locally, it tal
    ```
 
    This runs `scripts/dev-setup.sh`. It first applies migrations **on your host** with `npm run db:migrate`, against the staging branch in `.env`, and then runs `docker compose -f docker-compose.dev.yml up --build`, which starts two containers:
-   - **`neon-local`** — connects to your Neon project using the API key, creates a brand-new ephemeral branch off `PARENT_BRANCH_ID` (staging, so it already has the schema that was just migrated), and exposes a Postgres endpoint on `localhost:5432`.
-   - **`app`** — your Express app, built from the Dockerfile's `development` stage, running `npm run dev` (`node --watch`) so code changes under `src/` reload automatically. Your local `src/` folder is bind-mounted in, so you edit on your host and the container picks it up.
+   - **`neon-local`**: connects to your Neon project using the API key, creates a brand-new ephemeral branch off `PARENT_BRANCH_ID` (staging, so it already has the schema that was just migrated), and exposes a Postgres endpoint on `localhost:5432`.
+   - **`app`**: your Express app, built from the Dockerfile's `development` stage, running `npm run dev` (`node --watch`) so code changes under `src/` reload automatically. Your local `src/` folder is bind-mounted in, so you edit on your host and the container picks it up.
 
-3. The app is now at **http://localhost:3000**. The database is a fresh, isolated Neon branch, nothing you do to it touches your real data.
+3. The app is now at **http://localhost:3000**. The database is a fresh, isolated Neon branch, so nothing you do to it touches staging or production.
 
 4. To change the schema, generate a migration on your host and restart:
 
@@ -70,11 +72,11 @@ This app connects to Postgres through [Neon](https://neon.tech). Locally, it tal
 docker compose -f docker-compose.dev.yml down
 ```
 
-Because `DELETE_BRANCH` defaults to `true`, the ephemeral Neon branch created for this session is deleted automatically when `neon-local` stops. Next time you run `up`, you get a clean branch again. If you want to keep a branch around between runs (e.g. to debug something), uncomment `DELETE_BRANCH: "false"` in `docker-compose.dev.yml`.
+Because `DELETE_BRANCH` defaults to `true`, the ephemeral Neon branch created for this session is deleted automatically when `neon-local` stops. Next time you run `up`, you get a clean branch again. To keep a branch between runs (for example, to debug something), add `DELETE_BRANCH=false` to `.env.development`, which the `neon-local` container reads.
 
 ### Why the database client has a dev-only branch
 
-`src/config/database.js` checks `NODE_ENV`. In development, it points the Neon serverless driver at the Neon Local proxy (`neonConfig.fetchEndpoint` and related settings), because the proxy only speaks HTTP. In production none of that runs, and the driver connects to Neon Cloud exactly as it would by default.
+`src/config/database.js` checks `NODE_ENV`. In development, it points the Neon serverless driver at the Neon Local proxy with `neonConfig.fetchEndpoint`. The driver normally sends queries over HTTPS to Neon Cloud's address (`https://<host>/sql`), while Neon Local listens on plain HTTP at `http://neon-local:5432/sql` (it doesn't support the driver's WebSocket mode). In production none of that runs, and the driver connects to Neon Cloud exactly as it would by default.
 
 Migrations don't need any of this. `drizzle-kit` reads the root `drizzle.config.js`, which loads `.env` with `dotenv/config` and passes `DATABASE_URL` straight through. It has no `NODE_ENV` checks and no Neon Local settings, because migrations always run against a Neon Cloud branch: staging from your host in development, production from the deploy job in CI. A `DATABASE_URL` already set in the environment takes precedence over `.env`, which is how the deploy job points it at production.
 
@@ -92,9 +94,9 @@ The production values (`DATABASE_URL`, `JWT_SECRET`, `ARCJET_KEY`) live in SSM P
 
 ## 3. How `DATABASE_URL` actually switches
 
-Nothing in the application code hardcodes which database to use, it always just reads `process.env.DATABASE_URL`. What changes is **where that value comes from**:
+Nothing in the application code hardcodes which database to use. It always just reads `process.env.DATABASE_URL`. What changes is **where that value comes from**:
 
-- **Dev:** `docker-compose.dev.yml` sets `DATABASE_URL` directly in its `environment:` block, pointing at the `neon-local` service by its Compose service name. This value is fixed and not secret, Neon Local accepts that `neon:npg` login for any local session.
+- **Dev:** `docker-compose.dev.yml` sets `DATABASE_URL` directly in its `environment:` block, pointing at the `neon-local` service by its Compose service name. This value is fixed and not secret: Neon Local accepts that `neon:npg` login for any local session.
 - **Prod:** `DATABASE_URL` comes from SSM Parameter Store. `deploy-app` writes it into an env file on the server, and the deploy job fetches it separately to run migrations.
 
 `.env` and `.env.development` are both gitignored. The dev one has little that's truly secret, but it's a good habit to keep all env files out of version control.
@@ -116,5 +118,5 @@ Nothing in the application code hardcodes which database to use, it always just 
 
 - **Rotate any credentials that were ever committed or shared in plaintext.** If your `.env` has ever had real values in a shared archive, repo, or chat, treat them as compromised and regenerate them in the Neon and Arcjet consoles.
 - **Neon Local image/version**: this setup uses `neondatabase/neon_local:latest`. For anything beyond local dev, pin to a specific tag instead of `latest` so builds are reproducible.
-- **bcrypt native bindings**: the Dockerfile installs `libc6-compat` on Alpine so `bcrypt`'s native module builds correctly. If you ever see bcrypt-related install errors, that's the first thing to check.
+- **bcrypt native bindings**: the Dockerfile installs `libc6-compat`, a glibc compatibility layer for Alpine, so `bcrypt`'s compiled module loads correctly. If you ever see bcrypt or "shared library" errors in the container, that's the first thing to check.
 - Full Neon Local reference: <https://neon.com/docs/local/neon-local>
