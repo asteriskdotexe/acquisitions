@@ -2,7 +2,8 @@ import { db } from '#config/database.js';
 import logger from '#config/logger.js';
 import { isExpectedError } from '#utils/errors.js';
 import { listings } from '#models/listing.model.js';
-import { desc, eq } from 'drizzle-orm';
+import { deals } from '#models/deal.model.js';
+import { and, desc, eq } from 'drizzle-orm';
 
 export const getListings = async ({ status }) => {
   try {
@@ -55,15 +56,34 @@ export const createListing = async (
 
 export const updateListing = async (id, updates) => {
   try {
-    const [updatedListing] = await db
-      .update(listings)
-      .set({ ...updates, updated_at: new Date() })
-      .where(eq(listings.id, id))
-      .returning();
+    const statements = [
+      db
+        .update(listings)
+        .set({ ...updates, updated_at: new Date() })
+        .where(eq(listings.id, id))
+        .returning(),
+    ];
+
+    // A listing that's no longer for sale can't keep open offers. Rejecting
+    // them in the same batch (one transaction) means the listing and its
+    // offers are always changed together, or not at all.
+    if (updates.status === 'withdrawn' || updates.status === 'sold') {
+      statements.push(
+        db
+          .update(deals)
+          .set({ status: 'rejected', updated_at: new Date() })
+          .where(and(eq(deals.listing_id, id), eq(deals.status, 'pending')))
+          .returning({ id: deals.id })
+      );
+    }
+
+    const [[updatedListing], rejectedDeals = []] = await db.batch(statements);
     //check for race condition, between the controller’s check and this update, someone could delete the listing
     if (!updatedListing) throw new Error('Listing not found');
 
-    logger.info(`Listing ${id} updated successfully`);
+    logger.info(
+      `Listing ${id} updated, ${rejectedDeals.length} pending offer(s) rejected`
+    );
     return updatedListing;
   } catch (e) {
     if (!isExpectedError(e)) logger.error(`Error updating listing ${id}: `, e);
