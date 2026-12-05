@@ -1,5 +1,6 @@
 import { db } from '#config/database.js';
 import logger from '#config/logger.js';
+import { isExpectedError } from '#utils/errors.js';
 import { deals } from '#models/deal.model.js';
 import { listings } from '#models/listing.model.js';
 import { and, desc, eq, ne, or, sql } from 'drizzle-orm';
@@ -42,7 +43,8 @@ export const getListingForDeal = async listingId => {
 
     return listing;
   } catch (e) {
-    logger.error(`Error getting listing ${listingId} for a deal: `, e);
+    if (!isExpectedError(e))
+      logger.error(`Error getting listing ${listingId} for a deal: `, e);
     throw e;
   }
 };
@@ -63,7 +65,8 @@ export const findPendingDeal = async (listingId, buyerId) => {
 
     return deal ?? null;
   } catch (e) {
-    logger.error(`Error checking pending deals on listing ${listingId}: `, e);
+    if (!isExpectedError(e))
+      logger.error(`Error checking pending deals on listing ${listingId}: `, e);
     throw e;
   }
 };
@@ -101,8 +104,6 @@ export const createDeal = async (
     );
     return newDeal;
   } catch (e) {
-    logger.error(`Error creating deal for user ${buyerId}: `, e);
-
     // Recognised by Postgres error code, never by message text
     const code = pgErrorCode(e);
 
@@ -115,6 +116,9 @@ export const createDeal = async (
       throw new Error('Pending offer already exists', { cause: e });
     }
 
+    if (!isExpectedError(e)) {
+      logger.error(`Error creating deal for user ${buyerId}: `, e);
+    }
     throw e;
   }
 };
@@ -139,7 +143,7 @@ export const getDeals = async ({ userId, isAdmin, status }) => {
       .where(and(...conditions))
       .orderBy(desc(deals.created_at));
   } catch (e) {
-    logger.error('Error getting deals: ', e);
+    if (!isExpectedError(e)) logger.error('Error getting deals: ', e);
     throw e;
   }
 };
@@ -157,7 +161,7 @@ export const getDealById = async id => {
 
     return deal;
   } catch (e) {
-    logger.error(`Error getting deal ${id}: `, e);
+    if (!isExpectedError(e)) logger.error(`Error getting deal ${id}: `, e);
     throw e;
   }
 };
@@ -231,13 +235,12 @@ export const acceptDeal = async ({ id, listing_id }) => {
       rejectedDealIds: rejectedDeals.map(deal => deal.id),
     };
   } catch (e) {
-    logger.error(`Error accepting deal ${id}: `, e);
-
     // Recognised by Postgres error code, never by message text
     if (pgErrorCode(e) === PG_DIVISION_BY_ZERO) {
       throw new Error('Deal is no longer pending', { cause: e });
     }
 
+    if (!isExpectedError(e)) logger.error(`Error accepting deal ${id}: `, e);
     throw e;
   }
 };
@@ -264,7 +267,7 @@ export const rejectDeal = async id => {
     logger.info(`Deal ${id} rejected`);
     return deal;
   } catch (e) {
-    logger.error(`Error rejecting deal ${id}: `, e);
+    if (!isExpectedError(e)) logger.error(`Error rejecting deal ${id}: `, e);
     throw e;
   }
 };
@@ -276,7 +279,7 @@ export const withdrawDeal = async id => {
     logger.info(`Deal ${id} withdrawn`);
     return deal;
   } catch (e) {
-    logger.error(`Error withdrawing deal ${id}: `, e);
+    if (!isExpectedError(e)) logger.error(`Error withdrawing deal ${id}: `, e);
     throw e;
   }
 };

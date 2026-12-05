@@ -1,5 +1,6 @@
 import { db } from '#config/database.js';
 import logger from '#config/logger.js';
+import { isExpectedError } from '#utils/errors.js';
 import { users } from '#models/user.model.js';
 import { eq } from 'drizzle-orm';
 import { hashPassword } from '#services/auth.service.js';
@@ -18,7 +19,7 @@ export const getAllUsers = async () => {
   try {
     return await db.select(publicFields).from(users);
   } catch (e) {
-    logger.error('Error getting users: ', e);
+    if (!isExpectedError(e)) logger.error('Error getting users: ', e);
     throw e;
   }
 };
@@ -35,7 +36,7 @@ export const getUserById = async id => {
 
     return user;
   } catch (e) {
-    logger.error(`Error getting user ${id}: `, e);
+    if (!isExpectedError(e)) logger.error(`Error getting user ${id}: `, e);
     throw e;
   }
 };
@@ -77,7 +78,7 @@ export const updateUser = async (id, updates) => {
     logger.info(`User ${updatedUser.email} updated successfully`);
     return updatedUser;
   } catch (e) {
-    logger.error(`Error updating user ${id}: `, e);
+    if (!isExpectedError(e)) logger.error(`Error updating user ${id}: `, e);
     throw e;
   }
 };
@@ -94,7 +95,7 @@ export const deleteUser = async id => {
     logger.info(`User ${deletedUser.email} deleted successfully`);
     return deletedUser;
   } catch (e) {
-    logger.error(`Error deleting user ${id}: `, e);
+    if (!isExpectedError(e)) logger.error(`Error deleting user ${id}: `, e);
     throw e;
   }
 };

@@ -1,4 +1,5 @@
 import logger from '#config/logger.js';
+import { isExpectedError } from '#utils/errors.js';
 import {
   getListingForDeal,
   findPendingDeal,
@@ -78,7 +79,7 @@ export const createNewDeal = async (req, res, next) => {
       deal,
     });
   } catch (e) {
-    logger.error(e);
+    if (isExpectedError(e)) logger.warn(e.message);
 
     if (e.message === 'Listing not found') {
       return res.status(404).json({ error: 'Listing not found' });
@@ -123,7 +124,7 @@ export const fetchAllDeals = async (req, res, next) => {
       count: allDeals.length,
     });
   } catch (e) {
-    logger.error(e);
+    if (isExpectedError(e)) logger.warn(e.message);
     next(e);
   }
 };
@@ -164,7 +165,7 @@ export const fetchDealById = async (req, res, next) => {
       deal,
     });
   } catch (e) {
-    logger.error(e);
+    if (isExpectedError(e)) logger.warn(e.message);
 
     if (e.message === 'Deal not found') {
       return res.status(404).json({ error: 'Deal not found' });
@@ -226,7 +227,7 @@ export const acceptDealById = async (req, res, next) => {
       rejected_deal_ids: rejectedDealIds,
     });
   } catch (e) {
-    logger.error(e);
+    if (isExpectedError(e)) logger.warn(e.message);
 
     if (e.message === 'Deal not found') {
       return res.status(404).json({ error: 'Deal not found' });
@@ -282,7 +283,7 @@ export const rejectDealById = async (req, res, next) => {
       deal: rejectedDeal,
     });
   } catch (e) {
-    logger.error(e);
+    if (isExpectedError(e)) logger.warn(e.message);
 
     if (e.message === 'Deal not found') {
       return res.status(404).json({ error: 'Deal not found' });
@@ -338,7 +339,7 @@ export const withdrawDealById = async (req, res, next) => {
       deal: withdrawnDeal,
     });
   } catch (e) {
-    logger.error(e);
+    if (isExpectedError(e)) logger.warn(e.message);
 
     if (e.message === 'Deal not found') {
       return res.status(404).json({ error: 'Deal not found' });

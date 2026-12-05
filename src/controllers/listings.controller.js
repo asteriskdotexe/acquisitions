@@ -1,4 +1,5 @@
 import logger from '#config/logger.js';
+import { isExpectedError } from '#utils/errors.js';
 import {
   getListings,
   getListingById,
@@ -41,7 +42,7 @@ export const fetchAllListings = async (req, res, next) => {
       count: allListings.length,
     });
   } catch (e) {
-    logger.error(e);
+    if (isExpectedError(e)) logger.warn(e.message);
     next(e);
   }
 };
@@ -68,7 +69,7 @@ export const fetchListingById = async (req, res, next) => {
       listing,
     });
   } catch (e) {
-    logger.error(e);
+    if (isExpectedError(e)) logger.warn(e.message);
 
     if (e.message === 'Listing not found') {
       return res.status(404).json({ error: 'Listing not found' });
@@ -102,7 +103,7 @@ export const createNewListing = async (req, res, next) => {
       listing,
     });
   } catch (e) {
-    logger.error(e);
+    if (isExpectedError(e)) logger.warn(e.message);
     next(e);
   }
 };
@@ -152,7 +153,7 @@ export const updateListingById = async (req, res, next) => {
       listing: updatedListing,
     });
   } catch (e) {
-    logger.error(e);
+    if (isExpectedError(e)) logger.warn(e.message);
 
     if (e.message === 'Listing not found') {
       return res.status(404).json({ error: 'Listing not found' });
@@ -197,7 +198,7 @@ export const deleteListingById = async (req, res, next) => {
       listing: deletedListing,
     });
   } catch (e) {
-    logger.error(e);
+    if (isExpectedError(e)) logger.warn(e.message);
 
     if (e.message === 'Listing not found') {
       return res.status(404).json({ error: 'Listing not found' });

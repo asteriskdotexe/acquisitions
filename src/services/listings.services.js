@@ -1,5 +1,6 @@
 import { db } from '#config/database.js';
 import logger from '#config/logger.js';
+import { isExpectedError } from '#utils/errors.js';
 import { listings } from '#models/listing.model.js';
 import { desc, eq } from 'drizzle-orm';
 
@@ -11,7 +12,7 @@ export const getListings = async ({ status }) => {
       .where(eq(listings.status, status))
       .orderBy(desc(listings.created_at));
   } catch (e) {
-    logger.error('Error getting listings: ', e);
+    if (!isExpectedError(e)) logger.error('Error getting listings: ', e);
     throw e;
   }
 };
@@ -28,7 +29,7 @@ export const getListingById = async id => {
 
     return listing;
   } catch (e) {
-    logger.error(`Error getting listing ${id}: `, e);
+    if (!isExpectedError(e)) logger.error(`Error getting listing ${id}: `, e);
     throw e;
   }
 };
@@ -46,7 +47,8 @@ export const createListing = async (
     logger.info(`Listing ${newListing.id} created by user ${sellerId}`);
     return newListing;
   } catch (e) {
-    logger.error(`Error creating listing for user ${sellerId}: `, e);
+    if (!isExpectedError(e))
+      logger.error(`Error creating listing for user ${sellerId}: `, e);
     throw e;
   }
 };
@@ -64,7 +66,7 @@ export const updateListing = async (id, updates) => {
     logger.info(`Listing ${id} updated successfully`);
     return updatedListing;
   } catch (e) {
-    logger.error(`Error updating listing ${id}: `, e);
+    if (!isExpectedError(e)) logger.error(`Error updating listing ${id}: `, e);
     throw e;
   }
 };
@@ -81,7 +83,7 @@ export const deleteListing = async id => {
     logger.info(`Listing ${id} deleted successfully`);
     return deletedListing;
   } catch (e) {
-    logger.error(`Error deleting listing ${id}: `, e);
+    if (!isExpectedError(e)) logger.error(`Error deleting listing ${id}: `, e);
     throw e;
   }
 };
