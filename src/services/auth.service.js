@@ -48,7 +48,10 @@ export const createUser = async ({ name, email, password, role = 'user' }) => {
     logger.info(`User ${newUser.email} created successfully`);
     return newUser;
   } catch (e) {
-    logger.error(`Error creating the user: ${e}`);
+    // A duplicate email is a normal client mistake, logged by the controller
+    if (e.message !== 'User already exists') {
+      logger.error(`Error creating the user: ${e}`);
+    }
     throw e;
   }
 };
@@ -73,7 +76,10 @@ export const authenticateUser = async ({ email, password }) => {
     logger.info(`User ${existingUser.email} authenticated successfully`);
     return existingUser;
   } catch (e) {
-    logger.error(`Error authenticating the user: ${e}`);
+    // A wrong email or password is a normal client mistake, logged by the controller
+    if (e.message !== 'User not found' && e.message !== 'Invalid password') {
+      logger.error(`Error authenticating the user: ${e}`);
+    }
     throw e;
   }
 };

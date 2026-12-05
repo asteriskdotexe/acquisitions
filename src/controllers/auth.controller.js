@@ -39,9 +39,8 @@ export const signup = async (req, res, next) => {
       },
     });
   } catch (e) {
-    logger.error('Signup error', e);
-
     if (e.message === 'User already exists') {
+      logger.warn('Sign-up rejected: email already exists');
       return res.status(409).json({ error: 'Email already exist' });
     }
 
@@ -83,9 +82,8 @@ export const signin = async (req, res, next) => {
       },
     });
   } catch (e) {
-    logger.error('Signin error', e);
-
     if (e.message === 'User not found' || e.message === 'Invalid password') {
+      logger.warn('Sign-in failed: invalid email or password');
       return res.status(401).json({ error: 'Invalid email or password' });
     }
 

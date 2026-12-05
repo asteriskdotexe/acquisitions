@@ -18,7 +18,8 @@ export const authenticateToken = (req, res, next) => {
 
     next();
   } catch (e) {
-    logger.error('Failed to authenticate token', e);
+    // Expired tokens are routine (they last 15 minutes), so this is a warning
+    logger.warn(`Rejected token: ${e.cause?.message ?? e.message}`);
 
     res.status(401).json({
       error: 'Authentication failed',
