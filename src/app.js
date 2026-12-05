@@ -18,7 +18,18 @@ const app = express();
 app.set('trust proxy', 1);
 
 app.use(helmet());
-app.use(cors());
+
+// Browsers only let a web page on another site call this API if that site is
+// listed in CORS_ORIGINS (comma-separated). There's no frontend yet, so by
+// default no other site is allowed. CORS is enforced by browsers only, so
+// curl, Postman and server-to-server calls aren't affected.
+const allowedOrigins = (process.env.CORS_ORIGINS ?? '')
+  .split(',')
+  .map(origin => origin.trim())
+  .filter(Boolean);
+
+app.use(cors({ origin: allowedOrigins }));
+
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(cookieParser());
