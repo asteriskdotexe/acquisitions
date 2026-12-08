@@ -14,3 +14,6 @@ logs
 README.md
 Dockerfile
 docker-compose*.yml
+# Trivy's database and report, written to the workspace by the scan step in CI
+.cache
+trivy-report.txt
