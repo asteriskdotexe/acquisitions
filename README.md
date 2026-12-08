@@ -11,7 +11,7 @@ flowchart LR
   dev[Developer] -->|pull request| gh[GitHub]
   gh -->|on PRs| checks[Tests, Lint, Security audit, Terraform plan]
   gh -->|merge to main| pipe[Build and Deploy]
-  pipe -->|push image| hub[(Docker Hub)]
+  pipe -->|scan, then push image| hub[(Docker Hub)]
   pipe -->|migrations| neon[(Neon Postgres)]
   user[Browser] -->|HTTPS| caddy
   subgraph aws["AWS ap-south-1"]
@@ -33,7 +33,7 @@ flowchart LR
 **From code to production**
 
 1. A pull request into `main` runs the tests, ESLint, Prettier and `npm audit`, plus a Terraform plan if `infra/` changed.
-2. Merging it starts Build and Deploy. The checks run again on the merged code, then the image is built, pushed to Docker Hub and scanned with Trivy.
+2. Merging it starts Build and Deploy. The checks run again on the merged code, then the image is built and scanned with Trivy, and pushed to Docker Hub only if the scan passes.
 3. The deploy job waits for manual approval in the `production` environment.
 4. Once approved, it logs into AWS through OIDC with the deploy role, so no AWS keys are stored in GitHub.
 5. It runs the database migrations against production, reading `DATABASE_URL` from SSM Parameter Store.
@@ -51,15 +51,15 @@ flowchart LR
 
 - **Infrastructure as code:** Terraform defines the VPC, subnet, internet gateway, security group, IAM roles, the EC2 instance, CloudWatch logging and alarms. State lives in a versioned, encrypted S3 bucket with S3-native locking. A separate `bootstrap` stack creates that bucket and the GitHub OIDC roles.
 - **No long-lived AWS keys:** GitHub Actions logs into AWS through OIDC. The deploy role only works for jobs in the `production` environment of this repository, and the plan role only for its pull requests.
-- **CI/CD with an approval gate:** every pull request runs tests, ESLint, Prettier, a dependency audit and (for `infra/` changes) `terraform fmt`, `validate` and `plan`. Merging to `main` builds and pushes the image, then waits for manual approval before deploying.
+- **CI/CD with an approval gate:** every pull request runs tests, ESLint, Prettier, a dependency audit and (for `infra/` changes) `terraform fmt`, `validate` and `plan`. Merging to `main` builds, scans and pushes the image, then waits for manual approval before deploying.
 - **Automatic rollback:** before deploying, the pipeline records the running image by its registry digest. If the deploy or the health check fails, it puts that exact image back and checks health again.
 - **Migrations in the pipeline:** Drizzle migrations run against production before the new container starts. If they fail, the old version keeps running.
 - **HTTPS:** Caddy terminates TLS with a Let's Encrypt certificate it renews itself, and redirects HTTP to HTTPS. The app container has no published port, so only Caddy can reach it. On first boot the server points its DuckDNS name at its own public IP.
 - **Secrets in SSM Parameter Store:** the server reads them at deploy time into a root-only env file. Nothing secret is in the repo, the image or Terraform state.
 - **Hardened instance:** no SSH (managed through SSM Session Manager), IMDSv2 required with a hop limit of 1 so containers can't read the instance role's credentials, an encrypted root volume, and IAM policies scoped to single resources where possible.
-- **Monitoring:** container logs go to CloudWatch Logs. Alarms email through SNS when the app logs an error or the instance fails a status check.
-- **Supply chain checks:** `npm audit` blocks deploys on high or critical vulnerabilities in production dependencies, and runs weekly. Trivy scans every image (report only for now). The Trivy action is pinned by commit SHA.
-- **Docker multi-stage build:** one Dockerfile with a `development` target (hot reload) and a `production` target that has only production dependencies, runs as a non-root user and has a health check.
+- **Monitoring:** container logs go to CloudWatch Logs. Alarms email through SNS when the app logs an error or the instance fails a status check. Expected client mistakes, like a wrong password, an expired token or a missing listing, are logged as warnings, so the alarm only fires for real problems.
+- **Supply chain checks:** `npm audit` blocks deploys on high or critical vulnerabilities in production dependencies, and runs weekly. Trivy scans every image before it's pushed and fails the build on any high or critical finding that has a fix. The Trivy action is pinned by commit SHA and updated by hand, and Dependabot opens a monthly pull request for the other GitHub Actions.
+- **Docker multi-stage build:** one Dockerfile with a `development` target (hot reload) and a `production` target that has only production dependencies and no npm. It starts the app with `node` directly, runs as a non-root user, shuts down cleanly on `SIGTERM` and has a health check.
 
 ## Tech stack
 
@@ -87,9 +87,10 @@ flowchart LR
   - marks the listing as sold,
   - rejects every other pending offer on that listing.
 
-  If another request changes the deal or the listing at the same moment, the whole transaction is rolled back and the API returns `409`. Deals are never deleted; they're kept as history.
+  If another request changes the deal or the listing at the same moment, the whole transaction is rolled back and the API returns `409`. When a seller withdraws a listing or marks it sold, its pending offers are rejected in the same transaction. There's no endpoint to delete a deal, so deals are kept as history, but deleting a listing or a user also deletes their deals.
 
 - **Rate limiting by role.** Arcjet limits each client to 5 requests per minute as a guest, 10 as a signed-in user and 20 as an admin. On top of that, a base rule in `src/config/arcjet.js` allows every client at most 5 requests per 2 seconds. Over either limit, the API returns `429 Too Many Requests` with a `Retry-After` header set to when Arcjet's limit resets (60 seconds if it isn't known). Arcjet also blocks common attacks (shield) and automated clients with `403`, though search-engine crawlers and link-preview bots are allowed.
+- **CORS.** A web page on another site can only call the API if its origin is listed in `CORS_ORIGINS` (comma-separated). There's no frontend yet, so it's empty by default and no other site is allowed. Tools like curl and Postman aren't affected, because browsers enforce CORS.
 - **Global error handler.** Errors return JSON and never include stack traces or internal error messages:
 
   | Cause                      | Status      | Body                                   |
@@ -156,7 +157,7 @@ Common responses: `400` invalid input, `401` not signed in or token invalid, `40
 ```
 src/
   index.js        loads environment variables, then starts the server
-  server.js       starts the HTTP server on PORT
+  server.js       starts the HTTP server on PORT, and closes it cleanly on SIGTERM
   app.js          middleware order, route mounting, 404 and error handlers
   routes/         maps URLs and HTTP methods to middleware and controllers
   middleware/     authentication (authenticateToken, attachUser, requireRole) and Arcjet security
@@ -165,14 +166,14 @@ src/
   services/       business logic and database access with Drizzle
   models/         Drizzle table definitions (users, listings, deals)
   config/         database client, Arcjet, Winston logger, drizzle-kit config
-  utils/          JWT, cookie and validation-error helpers
+  utils/          JWT, cookie, validation-error and expected-error helpers
 drizzle/          generated SQL migrations
 tests/            Jest and Supertest suites
 scripts/          dev-setup.sh, and run-on-server.sh (runs a command on the server through SSM)
 infra/
   bootstrap/      state bucket, GitHub OIDC provider, deploy and plan roles (local state)
   app/            network, instance, IAM, logging and alarms (state in S3)
-.github/workflows/ CI/CD workflows
+.github/          CI/CD workflows (workflows/) and the Dependabot config
 ```
 
 ## Environments and database
@@ -256,13 +257,15 @@ More detail on the Docker setup is in [README.docker.md](README.docker.md).
 
 ## CI/CD
 
-| Workflow                                  | Runs on                                                                                    | What it does                                                                                              |
-| ----------------------------------------- | ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------- |
-| Lint and Format (`lint-and-format.yml`)   | Pull requests to `main` and `staging`, pushes to `staging`, and called by Build and Deploy | Runs ESLint and the Prettier check, and adds annotations for problems                                     |
-| Tests (`tests.yml`)                       | Pull requests to `main` and `staging`, pushes to `staging`, and called by Build and Deploy | Runs Jest with coverage, uploads the coverage report and adds a summary to the run                        |
-| Security (`security.yml`)                 | Pull requests to `main`, every Monday at 03:30 UTC, and called by Build and Deploy         | Runs `npm audit` on production dependencies and fails on high or critical findings                        |
-| Terraform (`terraform.yml`)               | Pull requests to `main` that change `infra/`                                               | `terraform fmt -check` and `validate` for both stacks, then `plan` for `infra/app` with a read-only role  |
-| Build and Deploy (`build-and-deploy.yml`) | Pushes to `main`, or a manual run                                                          | Runs tests, lint and the audit, builds, pushes and scans the image, then deploys it to EC2 after approval |
+| Workflow                                  | Runs on                                                                                    | What it does                                                                                                                    |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
+| Lint and Format (`lint-and-format.yml`)   | Pull requests to `main` and `staging`, pushes to `staging`, and called by Build and Deploy | Runs ESLint and the Prettier check, and adds annotations for problems                                                           |
+| Tests (`tests.yml`)                       | Pull requests to `main` and `staging`, pushes to `staging`, and called by Build and Deploy | Runs Jest with coverage, uploads the coverage report and adds a summary to the run                                              |
+| Security (`security.yml`)                 | Pull requests to `main`, every Monday at 03:30 UTC, and called by Build and Deploy         | Runs `npm audit` on production dependencies and fails on high or critical findings                                              |
+| Terraform (`terraform.yml`)               | Pull requests to `main` that change `infra/`                                               | `terraform fmt -check` and `validate` for both stacks, then `plan` for `infra/app` with a read-only role                        |
+| Build and Deploy (`build-and-deploy.yml`) | Pushes to `main`, or a manual run                                                          | Runs tests, lint and the audit, builds and scans the image, pushes it if the scan passes, then deploys it to EC2 after approval |
+
+Dependabot (`.github/dependabot.yml`) checks the GitHub Actions monthly and opens one pull request with any updates. The Trivy action is left out on purpose and updated by hand, because the scanner decides whether a build passes.
 
 The usual flow:
 
@@ -271,11 +274,12 @@ The usual flow:
 3. When the checks pass, merge it.
 4. The merge to `main` triggers Build and Deploy:
    1. Tests, lint and the dependency audit run again on the merged code.
-   2. If all pass, the image is built for `linux/amd64` and pushed as `<DOCKER_USERNAME>/acquisitions`, tagged `latest`, `main`, `sha-<short commit SHA>` and `prod-<timestamp>`. Trivy then scans it and adds the findings to the run summary.
-   3. The deploy job waits for approval in the `production` environment.
-   4. Once approved, it assumes the deploy role through OIDC, finds the running instance tagged `acquisitions-app` and records the digest of the image it's running.
-   5. It runs `npm run db:migrate` against the production database, then runs `deploy-app` on the instance through SSM Run Command with the `sha-` image, and checks `https://acquisitions.duckdns.org/health`.
-   6. If the deploy or the health check fails, it runs `deploy-app` with the recorded digest and checks health again. The run still ends as failed, so the bad release is visible.
+   2. If all pass, the image is built for `linux/amd64` and loaded on the runner, and Trivy scans it. Any high or critical finding that has a fix fails the job, so nothing is pushed or deployed. The findings are added to the run summary either way.
+   3. If the scan passes, the image is pushed as `<DOCKER_USERNAME>/acquisitions`, tagged `latest`, `main`, `sha-<short commit SHA>` and `prod-<timestamp>`.
+   4. The deploy job waits for approval in the `production` environment.
+   5. Once approved, it assumes the deploy role through OIDC, finds the running instance tagged `acquisitions-app` and records the digest of the image it's running.
+   6. It runs `npm run db:migrate` against the production database, then runs `deploy-app` on the instance through SSM Run Command with the `sha-` image, and checks `https://acquisitions.duckdns.org/health`.
+   7. If the deploy or the health check fails, it runs `deploy-app` with the recorded digest and checks health again. The run still ends as failed, so the bad release is visible.
 
 The workflows need:
 
@@ -354,18 +358,18 @@ On first boot, the instance's `user_data` installs Docker, points the DuckDNS na
 
 | Suite                              | Covers                                                                                                                                                                     |
 | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `app.test.js`                      | `/health`, `/api` and the 404 handler                                                                                                                                      |
+| `app.test.js`                      | `/health`, `/api`, the 404 handler and CORS                                                                                                                                |
 | `auth.middleware.test.js`          | `attachUser`: valid, missing, invalid and forged tokens                                                                                                                    |
 | `authorization-and-errors.test.js` | `requireRole`, admin-only `GET /api/users`, and the global error handler (400, 413, 500)                                                                                   |
 | `listings.test.js`                 | Listings endpoints: auth, validation, seller and admin permissions, 404s                                                                                                   |
 | `deals.test.js`                    | Deals endpoints: validation, own-listing and non-active-listing rules, duplicate offers, who can view, accept, reject and withdraw, and 409s for deals that aren't pending |
 | `rate-limit.test.js`               | That guests, users and admins get the right rate-limit tier                                                                                                                |
 
-The tests need no database or network. Each suite mocks the database config and the service it tests; the API suites also replace the Arcjet middleware with a pass-through, and the rate-limit suite mocks the Arcjet client itself. Because the services are mocked, the SQL in `src/services/` is not exercised by these tests, including the transaction behind accepting an offer. Check those changes against a Neon branch.
+The tests need no database or network. Each suite mocks the database config and the service it tests; the API suites also replace the Arcjet middleware with a pass-through, and the rate-limit suite mocks the Arcjet client itself. Because the services are mocked, the SQL in `src/services/` is not exercised by these tests, including the transactions behind accepting an offer and rejecting offers when a listing is withdrawn or sold. Check those changes against a Neon branch.
 
 ## Roadmap
 
 - Run the app on Kubernetes
-- Remove npm from the production image, then make the Trivy scan blocking
+- Run the Caddy container as a non-root user, and update DuckDNS on every boot
 - Pagination and indexes for the list endpoints, soft delete for listings and users
 - Integration tests against a real Neon branch
