@@ -1,0 +1,21 @@
+# Dependabot checks the GitHub Actions used in .github/workflows every month
+# and opens a pull request when a newer version is out.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+      time: '09:00'
+      timezone: Asia/Kolkata
+    # One pull request for all action updates instead of one per action
+    groups:
+      github-actions:
+        patterns:
+          - '*'
+    # Trivy is updated by hand a few times a year, after reading its release
+    # notes, because the scanner decides whether a build passes
+    ignore:
+      - dependency-name: aquasecurity/trivy-action
+    commit-message:
+      prefix: ci

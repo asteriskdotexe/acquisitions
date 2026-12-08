@@ -6,6 +6,8 @@ jest.unstable_mockModule('#middleware/security.middleware.js', () => ({
   default: (req, res, next) => next(),
 }));
 
+// app.js reads the allowed origins when it's imported, so set them first
+process.env.CORS_ORIGINS = 'https://allowed.example';
 const { default: app } = await import('#src/app.js');
 
 describe('API Endpoints', () => {
@@ -27,6 +29,28 @@ describe('API Endpoints', () => {
         'message',
         'Acquisitions API is running!'
       );
+    });
+  });
+
+  describe('CORS', () => {
+    it('allows an origin listed in CORS_ORIGINS', async () => {
+      const response = await request(app)
+        .get('/api')
+        .set('Origin', 'https://allowed.example')
+        .expect(200);
+
+      expect(response.headers['access-control-allow-origin']).toBe(
+        'https://allowed.example'
+      );
+    });
+
+    it('does not allow any other origin', async () => {
+      const response = await request(app)
+        .get('/api')
+        .set('Origin', 'https://evil.example')
+        .expect(200);
+
+      expect(response.headers['access-control-allow-origin']).toBeUndefined();
     });
   });
 

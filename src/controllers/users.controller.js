@@ -1,4 +1,5 @@
 import logger from '#config/logger.js';
+import { isExpectedError } from '#utils/errors.js';
 import {
   getAllUsers,
   getUserById,
@@ -23,7 +24,7 @@ export const fetchAllUsers = async (req, res, next) => {
       count: allUsers.length,
     });
   } catch (e) {
-    logger.error(e);
+    if (isExpectedError(e)) logger.warn(e.message);
     next(e);
   }
 };
@@ -65,7 +66,7 @@ export const fetchUserById = async (req, res, next) => {
       user,
     });
   } catch (e) {
-    logger.error(e);
+    if (isExpectedError(e)) logger.warn(e.message);
 
     if (e.message === 'User not found') {
       return res.status(404).json({ error: 'User not found' });
@@ -130,7 +131,7 @@ export const updateUserById = async (req, res, next) => {
       user: updatedUser,
     });
   } catch (e) {
-    logger.error(e);
+    if (isExpectedError(e)) logger.warn(e.message);
 
     if (e.message === 'User not found') {
       return res.status(404).json({ error: 'User not found' });
@@ -181,7 +182,7 @@ export const deleteUserById = async (req, res, next) => {
       user: deletedUser,
     });
   } catch (e) {
-    logger.error(e);
+    if (isExpectedError(e)) logger.warn(e.message);
 
     if (e.message === 'User not found') {
       return res.status(404).json({ error: 'User not found' });

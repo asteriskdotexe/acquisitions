@@ -26,7 +26,7 @@ jobs:
     uses: ./.github/workflows/security.yml
 
   docker:
-    name: Build and push production image
+    name: Build, scan and push production image
     needs: [tests, lint, security]
     runs-on: ubuntu-latest
 
@@ -56,7 +56,55 @@ jobs:
             type=raw,value=latest,enable={{is_default_branch}}
             type=raw,value=prod-{{date 'YYYYMMDD-HHmmss'}}
 
-      - name: Build and push image
+      # Build and load the image into the runner's own Docker, without pushing
+      # it, so it can be scanned before anything reaches Docker Hub
+      - name: Build image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: ./Dockerfile
+          target: production
+          platforms: linux/amd64
+          load: true
+          tags: acquisitions:scan
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha #GitHub's own cache storage for Actions
+          cache-to: type=gha,mode=max
+
+      # Fails the job on any HIGH or CRITICAL finding that has a fix, so the
+      # image is never pushed or deployed. Findings without a fix are skipped.
+      - name: Scan image for vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        env:
+          # Only the tables of findings, not a row for every package.json
+          TRIVY_TABLE_MODE: detailed
+        with:
+          image-ref: acquisitions:scan
+          version: v0.76.2
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+          output: trivy-report.txt
+
+      # Runs even when the scan fails, so the summary shows what it found
+      - name: Add scan results to summary
+        if: ${{ !cancelled() }}
+        run: |
+          {
+            echo "## Image scan (Trivy)"
+            echo ""
+            echo "<details><summary>HIGH and CRITICAL findings with a fix (any finding fails the build)</summary>"
+            echo ""
+            echo '```'
+            cat trivy-report.txt
+            echo '```'
+            echo ""
+            echo "</details>"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Only reached if the scan passed. Same inputs as the build above, so
+      # every layer comes from the cache and nothing is rebuilt.
+      - name: Push image
         id: build
         uses: docker/build-push-action@v7
         with:
@@ -67,38 +115,7 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha #GitHub's own cache storage for Actions
-          cache-to: type=gha,mode=max
-
-      # Report only: lists HIGH and CRITICAL findings that have a fix, but
-      # never fails the job. Known findings are in the npm bundled with the
-      # Node base image, which the app doesn't use at runtime.
-      - name: Scan image for vulnerabilities
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        env:
-          # Only the tables of findings, not a row for every package.json
-          TRIVY_TABLE_MODE: detailed
-        with:
-          image-ref: ${{ secrets.DOCKER_USERNAME }}/acquisitions@${{ steps.build.outputs.digest }}
-          version: v0.76.2
-          severity: HIGH,CRITICAL
-          ignore-unfixed: true
-          exit-code: '0'
-          output: trivy-report.txt
-
-      - name: Add scan results to summary
-        run: |
-          {
-            echo "## Image scan (Trivy)"
-            echo ""
-            echo "<details><summary>HIGH and CRITICAL findings with a fix (report only)</summary>"
-            echo ""
-            echo '```'
-            cat trivy-report.txt
-            echo '```'
-            echo ""
-            echo "</details>"
-          } >> "$GITHUB_STEP_SUMMARY"
+          cache-from: type=gha
 
       - name: Add summary
         env:

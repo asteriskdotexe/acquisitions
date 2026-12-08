@@ -60,8 +60,14 @@ ENV NODE_ENV=production
 COPY --from=deps-prod /app/node_modules ./node_modules
 COPY . .
 
-RUN mkdir -p logs \
-  && addgroup -S appgroup \
+# The app is started with node directly, so npm, npx, corepack and yarn from
+# the base image aren't needed at runtime. Removing them takes their bundled
+# dependencies out of the image, which is where every Trivy finding came from.
+RUN rm -rf /usr/local/lib/node_modules \
+  /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
+  /usr/local/bin/yarn /usr/local/bin/yarnpkg /opt/yarn-*
+
+RUN addgroup -S appgroup \
   && adduser -S appuser -G appgroup \
   && chown -R appuser:appgroup /app
 
@@ -72,4 +78,4 @@ EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD node -e "require('http').get('http://localhost:' + (process.env.PORT || 3000) + '/health', r => process.exit(r.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))"
 
-CMD ["npm", "start"]
+CMD ["node", "src/index.js"]

@@ -27,11 +27,12 @@ export const jwttoken = {
       throw new Error('Failed to authenticate token', { cause: e });
     }
   },
+  // Doesn't log: an invalid or expired token is a normal client case, and the
+  // caller decides how to log it.
   verify: token => {
     try {
       return jwt.verify(token, JWT_SECRET);
     } catch (e) {
-      logger.error('Failed to authenticate token', e);
       throw new Error('Failed to authenticate token', { cause: e });
     }
   },
