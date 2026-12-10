@@ -6,8 +6,15 @@ set -euo pipefail
 dnf install -y docker
 systemctl enable --now docker
 
-# Point the DuckDNS domain at this server. With ip= left empty, DuckDNS uses
-# the IP the request comes from, which is this instance's public IP.
+# Keep the DuckDNS domain pointed at this server. A stopped and started
+# instance gets a new public IP, so cloud-init runs this script on every boot.
+# On this first boot, cloud-init's per-boot step has already run by the time
+# this user data runs, so the script is also run once directly below.
+mkdir -p /var/lib/cloud/scripts/per-boot
+cat > /var/lib/cloud/scripts/per-boot/duckdns-update.sh <<'SCRIPT'
+#!/bin/bash
+set -euo pipefail
+
 DUCKDNS_TOKEN=$(aws ssm get-parameter \
   --region "${region}" \
   --name "${duckdns_token_param}" \
@@ -15,12 +22,18 @@ DUCKDNS_TOKEN=$(aws ssm get-parameter \
   --query Parameter.Value \
   --output text)
 
-RESULT=$(curl -fsS "https://www.duckdns.org/update?domains=${duckdns_subdomain}&token=$DUCKDNS_TOKEN&ip=")
+# With ip= left empty, DuckDNS uses the IP the request comes from, which is
+# this instance's public IP. --retry-all-errors retries any failure, such as
+# the network or DNS not being ready yet early in the boot.
+RESULT=$(curl -fsS --retry 5 --retry-delay 5 --retry-all-errors "https://www.duckdns.org/update?domains=${duckdns_subdomain}&token=$DUCKDNS_TOKEN&ip=")
 if [ "$RESULT" != "OK" ]; then
   echo "DuckDNS update failed: $RESULT"
   exit 1
 fi
 echo "Pointed ${domain} at this server"
+SCRIPT
+chmod +x /var/lib/cloud/scripts/per-boot/duckdns-update.sh
+/var/lib/cloud/scripts/per-boot/duckdns-update.sh
 
 # Private network for Caddy and the app. Containers on it reach each other
 # by name. Only Caddy publishes ports to the outside.
