@@ -3,7 +3,7 @@
 # Output is logged to /var/log/cloud-init-output.log on the server.
 set -euo pipefail
 
-dnf install -y docker
+dnf install -y docker diffutils
 systemctl enable --now docker
 
 # Keep the DuckDNS domain pointed at this server. A stopped and started
@@ -49,9 +49,11 @@ set -euo pipefail
 IMAGE="$1"
 ENV_FILE=/etc/acquisitions.env
 
-# Fetch the secrets on every deploy, so a changed parameter takes effect
-: > "$ENV_FILE"
-chmod 600 "$ENV_FILE"
+# Fetch the secrets on every deploy, so a changed parameter takes effect. They
+# go to a new file first (mktemp creates it readable by root only), so they
+# can be compared with the ones the app is running with.
+NEW_ENV=$(mktemp /etc/acquisitions.env.XXXXXX)
+trap 'rm -f "$NEW_ENV"' EXIT
 aws ssm get-parameters-by-path \
   --region "${region}" \
   --path "${param_path}" \
@@ -59,11 +61,22 @@ aws ssm get-parameters-by-path \
   --query "Parameters[].[Name,Value]" \
   --output text |
 while IFS=$'\t' read -r name value; do
-  echo "$${name##*/}=$${value}" >> "$ENV_FILE"
+  echo "$${name##*/}=$${value}" >> "$NEW_ENV"
 done
 
 # Pull first: if it fails, the script stops and the old container keeps running
 docker pull "$IMAGE"
+
+# Nothing to do if the app is already running this exact image with the same
+# secrets, so running this again (a rollback after a failed pull, or a manual
+# re-run) doesn't restart the app for no reason
+WANTED=$(docker image inspect --format '{{.Id}}' "$IMAGE")
+RUNNING=$(docker inspect --format '{{if .State.Running}}{{.Image}}{{end}}' acquisitions 2>/dev/null || true)
+if [ "$RUNNING" = "$WANTED" ] && cmp -s "$NEW_ENV" "$ENV_FILE"; then
+  echo "Already running $IMAGE, nothing to change"
+  exit 0
+fi
+mv "$NEW_ENV" "$ENV_FILE"
 
 # No published port: only Caddy, on the same network, can reach the app
 docker rm -f acquisitions 2>/dev/null || true
