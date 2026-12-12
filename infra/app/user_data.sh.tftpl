@@ -3,11 +3,18 @@
 # Output is logged to /var/log/cloud-init-output.log on the server.
 set -euo pipefail
 
-dnf install -y docker
+dnf install -y docker diffutils
 systemctl enable --now docker
 
-# Point the DuckDNS domain at this server. With ip= left empty, DuckDNS uses
-# the IP the request comes from, which is this instance's public IP.
+# Keep the DuckDNS domain pointed at this server. A stopped and started
+# instance gets a new public IP, so cloud-init runs this script on every boot.
+# On this first boot, cloud-init's per-boot step has already run by the time
+# this user data runs, so the script is also run once directly below.
+mkdir -p /var/lib/cloud/scripts/per-boot
+cat > /var/lib/cloud/scripts/per-boot/duckdns-update.sh <<'SCRIPT'
+#!/bin/bash
+set -euo pipefail
+
 DUCKDNS_TOKEN=$(aws ssm get-parameter \
   --region "${region}" \
   --name "${duckdns_token_param}" \
@@ -15,12 +22,18 @@ DUCKDNS_TOKEN=$(aws ssm get-parameter \
   --query Parameter.Value \
   --output text)
 
-RESULT=$(curl -fsS "https://www.duckdns.org/update?domains=${duckdns_subdomain}&token=$DUCKDNS_TOKEN&ip=")
+# With ip= left empty, DuckDNS uses the IP the request comes from, which is
+# this instance's public IP. --retry-all-errors retries any failure, such as
+# the network or DNS not being ready yet early in the boot.
+RESULT=$(curl -fsS --retry 5 --retry-delay 5 --retry-all-errors "https://www.duckdns.org/update?domains=${duckdns_subdomain}&token=$DUCKDNS_TOKEN&ip=")
 if [ "$RESULT" != "OK" ]; then
   echo "DuckDNS update failed: $RESULT"
   exit 1
 fi
 echo "Pointed ${domain} at this server"
+SCRIPT
+chmod +x /var/lib/cloud/scripts/per-boot/duckdns-update.sh
+/var/lib/cloud/scripts/per-boot/duckdns-update.sh
 
 # Private network for Caddy and the app. Containers on it reach each other
 # by name. Only Caddy publishes ports to the outside.
@@ -36,9 +49,11 @@ set -euo pipefail
 IMAGE="$1"
 ENV_FILE=/etc/acquisitions.env
 
-# Fetch the secrets on every deploy, so a changed parameter takes effect
-: > "$ENV_FILE"
-chmod 600 "$ENV_FILE"
+# Fetch the secrets on every deploy, so a changed parameter takes effect. They
+# go to a new file first (mktemp creates it readable by root only), so they
+# can be compared with the ones the app is running with.
+NEW_ENV=$(mktemp /etc/acquisitions.env.XXXXXX)
+trap 'rm -f "$NEW_ENV"' EXIT
 aws ssm get-parameters-by-path \
   --region "${region}" \
   --path "${param_path}" \
@@ -46,11 +61,22 @@ aws ssm get-parameters-by-path \
   --query "Parameters[].[Name,Value]" \
   --output text |
 while IFS=$'\t' read -r name value; do
-  echo "$${name##*/}=$${value}" >> "$ENV_FILE"
+  echo "$${name##*/}=$${value}" >> "$NEW_ENV"
 done
 
 # Pull first: if it fails, the script stops and the old container keeps running
 docker pull "$IMAGE"
+
+# Nothing to do if the app is already running this exact image with the same
+# secrets, so running this again (a rollback after a failed pull, or a manual
+# re-run) doesn't restart the app for no reason
+WANTED=$(docker image inspect --format '{{.Id}}' "$IMAGE")
+RUNNING=$(docker inspect --format '{{if .State.Running}}{{.Image}}{{end}}' acquisitions 2>/dev/null || true)
+if [ "$RUNNING" = "$WANTED" ] && cmp -s "$NEW_ENV" "$ENV_FILE"; then
+  echo "Already running $IMAGE, nothing to change"
+  exit 0
+fi
+mv "$NEW_ENV" "$ENV_FILE"
 
 # No published port: only Caddy, on the same network, can reach the app
 docker rm -f acquisitions 2>/dev/null || true
@@ -81,10 +107,20 @@ ${domain} {
 }
 CADDYFILE
 
+# Caddy faces the internet, so it runs with the least privilege it needs: as
+# user 10001 instead of root (a user that owns nothing else on the server), with
+# every Linux capability dropped and no way to gain new ones. The image's data
+# folders are writable by any user, so the volumes need no extra setup. The
+# sysctl lets any user bind ports 80 and 443 inside the container. Docker sets
+# it by default, but it's stated here so Caddy doesn't rely on that default.
 docker run -d \
   --name caddy \
   --restart unless-stopped \
   --network web \
+  --user 10001:10001 \
+  --cap-drop ALL \
+  --security-opt no-new-privileges \
+  --sysctl net.ipv4.ip_unprivileged_port_start=0 \
   -p 80:80 \
   -p 443:443 \
   -v /etc/caddy/Caddyfile:/etc/caddy/Caddyfile:ro \
