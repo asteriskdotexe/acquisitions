@@ -107,10 +107,20 @@ ${domain} {
 }
 CADDYFILE
 
+# Caddy faces the internet, so it runs with the least privilege it needs: as
+# user 10001 instead of root (a user that owns nothing else on the server), with
+# every Linux capability dropped and no way to gain new ones. The image's data
+# folders are writable by any user, so the volumes need no extra setup. The
+# sysctl lets any user bind ports 80 and 443 inside the container. Docker sets
+# it by default, but it's stated here so Caddy doesn't rely on that default.
 docker run -d \
   --name caddy \
   --restart unless-stopped \
   --network web \
+  --user 10001:10001 \
+  --cap-drop ALL \
+  --security-opt no-new-privileges \
+  --sysctl net.ipv4.ip_unprivileged_port_start=0 \
   -p 80:80 \
   -p 443:443 \
   -v /etc/caddy/Caddyfile:/etc/caddy/Caddyfile:ro \
