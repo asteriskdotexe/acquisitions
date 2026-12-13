@@ -41,7 +41,7 @@ export const signup = async (req, res, next) => {
   } catch (e) {
     if (e.message === 'User already exists') {
       logger.warn('Sign-up rejected: email already exists');
-      return res.status(409).json({ error: 'Email already exist' });
+      return res.status(409).json({ error: 'Email already in use' });
     }
 
     next(e);

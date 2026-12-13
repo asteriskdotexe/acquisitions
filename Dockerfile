@@ -7,9 +7,6 @@ FROM node:22-alpine AS base
 
 WORKDIR /app
 
-# Needed for bcrypt's native bindings to build cleanly on alpine
-RUN apk add --no-cache libc6-compat
-
 COPY package.json package-lock.json ./
 
 
