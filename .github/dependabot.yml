@@ -13,9 +13,12 @@ updates:
       github-actions:
         patterns:
           - '*'
-    # Trivy is updated by hand a few times a year, after reading its release
-    # notes, because the scanner decides whether a build passes
     ignore:
+      # Trivy is updated by hand a few times a year, after reading its release
+      # notes, because the scanner decides whether a build passes
       - dependency-name: aquasecurity/trivy-action
+      # Pinned by SHA after HashiCorp's CI breach (HCSEC-2026-64). Unpin once
+      # HashiCorp confirms the stolen credentials are rotated.
+      - dependency-name: hashicorp/setup-terraform
     commit-message:
       prefix: ci
