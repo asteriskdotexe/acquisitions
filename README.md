@@ -37,27 +37,27 @@ flowchart LR
 3. The deploy job waits for manual approval in the `production` environment.
 4. Once approved, it logs into AWS through OIDC with the deploy role, so no AWS keys are stored in GitHub.
 5. It runs the database migrations against production, reading `DATABASE_URL` from SSM Parameter Store.
-6. It tells the instance to deploy the new image through SSM Run Command. The instance loads the app's secrets from Parameter Store, pulls the image and replaces the container.
+6. It tells the instance to deploy the new image through SSM Run Command. The instance loads the app's secrets from Parameter Store, pulls the image and replaces the container, or leaves it running if it already has that image and the same secrets.
 7. It checks `/health`. If the deploy or the health check fails, it redeploys the image that was running before.
 
 **A user request**
 
 1. The browser connects over HTTPS to Caddy on the instance.
-2. Caddy decrypts it and forwards it over a private Docker network to the app container, which isn't reachable from outside.
+2. Caddy decrypts it and forwards it over a private Docker network to the app container, which isn't reachable from outside. Caddy adds the visitor's IP in `X-Forwarded-For`, and the app trusts exactly one proxy hop, so its logs show the real visitor IP.
 3. The app reads and writes data in Neon Postgres.
 4. The app's logs go to CloudWatch Logs. An error in the logs, or a failed instance status check, triggers an alarm that sends an email through SNS.
 
 ## DevOps highlights
 
 - **Infrastructure as code:** Terraform defines the VPC, subnet, internet gateway, security group, IAM roles, the EC2 instance, CloudWatch logging and alarms. State lives in a versioned, encrypted S3 bucket with S3-native locking. A separate `bootstrap` stack creates that bucket and the GitHub OIDC roles.
-- **No long-lived AWS keys:** GitHub Actions logs into AWS through OIDC. The deploy role only works for jobs in the `production` environment of this repository, and the plan role only for its pull requests.
+- **No long-lived AWS keys:** GitHub Actions logs into AWS through OIDC. The deploy role only works for jobs in the `production` environment of this repository, and the plan role only for its pull requests. The plan role is read-only and explicitly denied the app's secrets in Parameter Store.
 - **CI/CD with an approval gate:** every pull request runs tests, ESLint, Prettier, a dependency audit and (for `infra/` changes) `terraform fmt`, `validate` and `plan`. Merging to `main` builds, scans and pushes the image, then waits for manual approval before deploying.
 - **Automatic rollback:** before deploying, the pipeline records the running image by its registry digest. If the deploy or the health check fails, it puts that exact image back and checks health again.
 - **Migrations in the pipeline:** Drizzle migrations run against production before the new container starts. If they fail, the old version keeps running.
-- **HTTPS:** Caddy terminates TLS with a Let's Encrypt certificate it renews itself, and redirects HTTP to HTTPS. The app container has no published port, so only Caddy can reach it. On first boot the server points its DuckDNS name at its own public IP.
+- **HTTPS:** Caddy terminates TLS with a Let's Encrypt certificate it renews itself, and redirects HTTP to HTTPS. Caddy runs as a non-root user with every Linux capability dropped, since it's the container facing the internet. The app container has no published port, so only Caddy can reach it. On every boot the server points its DuckDNS name at its current public IP, so the domain follows the instance after a stop and start.
 - **Secrets in SSM Parameter Store:** the server reads them at deploy time into a root-only env file. Nothing secret is in the repo, the image or Terraform state.
 - **Hardened instance:** no SSH (managed through SSM Session Manager), IMDSv2 required with a hop limit of 1 so containers can't read the instance role's credentials, an encrypted root volume, and IAM policies scoped to single resources where possible.
-- **Monitoring:** container logs go to CloudWatch Logs. Alarms email through SNS when the app logs an error or the instance fails a status check. Expected client mistakes, like a wrong password, an expired token or a missing listing, are logged as warnings, so the alarm only fires for real problems.
+- **Monitoring:** the app container's logs go to CloudWatch Logs, kept for 7 days. Alarms email through SNS when the app logs an error or the instance fails a status check. Expected client mistakes, like a wrong password, an expired token or a missing listing, are logged as warnings, so the alarm only fires for real problems.
 - **Supply chain checks:** `npm audit` blocks deploys on high or critical vulnerabilities in production dependencies, and runs weekly. Trivy scans every image before it's pushed and fails the build on any high or critical finding that has a fix. The Trivy action is pinned by commit SHA and updated by hand, and Dependabot opens a monthly pull request for the other GitHub Actions.
 - **Docker multi-stage build:** one Dockerfile with a `development` target (hot reload) and a `production` target that has only production dependencies and no npm. It starts the app with `node` directly, runs as a non-root user, shuts down cleanly on `SIGTERM` and has a health check.
 
@@ -79,7 +79,7 @@ flowchart LR
 
 ## Features
 
-- **Auth and roles.** Sign up, sign in and sign out. The JWT is set as an httpOnly `token` cookie that expires after 15 minutes. Every new account gets the `user` role. A `role` sent at sign-up is ignored, so admins are promoted with `PUT /api/users/:id` by another admin.
+- **Auth and roles.** Sign up, sign in and sign out. The JWT is set as an httpOnly `token` cookie that expires after 15 minutes. Every new account gets the `user` role. A `role` sent at sign-up is ignored, so admins are promoted with `PUT /api/users/:id` by another admin. The cookie is `SameSite=Strict`, and in production also `Secure`, so browsers only send it over HTTPS.
 - **Users.** Users can view, update and delete their own account. Admins can do this for any account, list all users, and change roles.
 - **Listings.** Any signed-in user can create and browse listings. A listing has a title, an optional description, an asking price (`numeric(12,2)`) and a status: `active`, `sold` or `withdrawn`. Only the seller or an admin can update or delete a listing.
 - **Deals.** A deal is a buyer's offer on an active listing. A buyer can't make an offer on their own listing, and can have only one pending offer per listing; the database enforces this with a partial unique index. The seller accepts or rejects an offer, and the buyer can withdraw it. Accepting an offer, in one database transaction:
@@ -87,10 +87,10 @@ flowchart LR
   - marks the listing as sold,
   - rejects every other pending offer on that listing.
 
-  If another request changes the deal or the listing at the same moment, the whole transaction is rolled back and the API returns `409`. When a seller withdraws a listing or marks it sold, its pending offers are rejected in the same transaction. There's no endpoint to delete a deal, so deals are kept as history, but deleting a listing or a user also deletes their deals.
+  If another request changes the deal or the listing at the same moment, the whole transaction is rolled back and the API returns `409`. When a listing is withdrawn or marked sold, its pending offers are rejected in the same transaction. There's no endpoint to delete a deal, so deals are kept as history, but deleting a listing or a user also deletes their deals.
 
 - **Rate limiting by role.** Arcjet limits each client to 5 requests per minute as a guest, 10 as a signed-in user and 20 as an admin. On top of that, a base rule in `src/config/arcjet.js` allows every client at most 5 requests per 2 seconds. Over either limit, the API returns `429 Too Many Requests` with a `Retry-After` header set to when Arcjet's limit resets (60 seconds if it isn't known). Arcjet also blocks common attacks (shield) and automated clients with `403`, though search-engine crawlers and link-preview bots are allowed.
-- **CORS.** A web page on another site can only call the API if its origin is listed in `CORS_ORIGINS` (comma-separated). There's no frontend yet, so it's empty by default and no other site is allowed. Tools like curl and Postman aren't affected, because browsers enforce CORS.
+- **CORS.** A web page on another site can only call the API if its origin is listed in `CORS_ORIGINS` (comma-separated). There's no frontend yet, so it's empty by default and no other site is allowed. In production it would be a parameter, `/acquisitions/prod/CORS_ORIGINS`, since `deploy-app` loads every parameter under that path into the app. Tools like curl and Postman aren't affected, because browsers enforce CORS.
 - **Global error handler.** Errors return JSON and never include stack traces or internal error messages:
 
   | Cause                      | Status      | Body                                   |
@@ -150,7 +150,7 @@ All bodies are JSON. "Signed in" means a valid `token` cookie from sign-up or si
 | PATCH  | `/:id/reject`   | Seller                    | Reject a pending offer                                                                                                          |
 | PATCH  | `/:id/withdraw` | Buyer                     | Withdraw a pending offer                                                                                                        |
 
-Common responses: `400` invalid input, `401` not signed in or token invalid, `403` not allowed, `404` not found, `409` the deal or listing is not in the right state (for example accepting a deal that is no longer pending), `429` rate limit exceeded (see the `Retry-After` header).
+Common responses: `400` invalid input, `401` not signed in, token invalid, or wrong email or password, `403` not allowed, `404` not found, `409` the email is already in use, or the deal or listing is not in the right state (for example accepting a deal that is no longer pending), `429` rate limit exceeded (see the `Retry-After` header).
 
 ## Project structure
 
@@ -165,14 +165,14 @@ src/
   validations/    Zod schemas for request bodies, URL params and query strings
   services/       business logic and database access with Drizzle
   models/         Drizzle table definitions (users, listings, deals)
-  config/         database client, Arcjet, Winston logger, drizzle-kit config
+  config/         database client, Arcjet, Winston logger (drizzle-kit's config is drizzle.config.js in the root)
   utils/          JWT, cookie, validation-error and expected-error helpers
 drizzle/          generated SQL migrations
 tests/            Jest and Supertest suites
 scripts/          dev-setup.sh, and run-on-server.sh (runs a command on the server through SSM)
 infra/
   bootstrap/      state bucket, GitHub OIDC provider, deploy and plan roles (local state)
-  app/            network, instance, IAM, logging and alarms (state in S3)
+  app/            network, instance and its first-boot script, IAM, logging and alarms (state in S3)
 .github/          CI/CD workflows (workflows/) and the Dependabot config
 ```
 
@@ -200,6 +200,11 @@ More detail on the Docker setup is in [README.docker.md](README.docker.md).
 - Docker Desktop (or Docker Engine with Compose)
 - A Neon project with a staging branch, plus a Neon API key
 - An Arcjet key
+- On Windows, Git for Windows, with npm set to run scripts in Git Bash. `npm test` sets environment variables inline and `npm run dev:docker` runs a bash script, so both need a POSIX shell:
+
+  ```powershell
+  npm config set script-shell "C:\Program Files\Git\bin\bash.exe"
+  ```
 
 ### Setup
 
@@ -221,7 +226,7 @@ More detail on the Docker setup is in [README.docker.md](README.docker.md).
    | `.env`             | `DATABASE_URL` (the staging branch's connection string), `ARCJET_KEY`                                                                                                                                    |
    | `.env.development` | `ARCJET_KEY`, plus the Neon Local settings `NEON_API_KEY`, `NEON_PROJECT_ID` and `PARENT_BRANCH_ID` (the staging branch's id). `DATABASE_URL` isn't needed; Docker Compose points the app at Neon Local. |
 
-   `JWT_SECRET` is required when `NODE_ENV=production`, and the app refuses to start without it. In development and tests, a built-in dev-only secret is used and a warning is logged.
+   `JWT_SECRET` is required when `NODE_ENV=production`, and the app refuses to start without it. When it isn't set in development and tests, a built-in dev-only secret is used and a warning is logged.
 
 3. Start the development environment:
 
@@ -237,12 +242,6 @@ More detail on the Docker setup is in [README.docker.md](README.docker.md).
    npm run lint
    npm run format:check
    npm test
-   ```
-
-   The test script sets environment variables inline, so it needs a POSIX shell. On Windows, npm must be configured to run scripts with Git Bash:
-
-   ```powershell
-   npm config set script-shell "C:\Program Files\Git\bin\bash.exe"
    ```
 
 ### Useful scripts
@@ -262,7 +261,7 @@ More detail on the Docker setup is in [README.docker.md](README.docker.md).
 | Lint and Format (`lint-and-format.yml`)   | Pull requests to `main` and `staging`, pushes to `staging`, and called by Build and Deploy | Runs ESLint and the Prettier check, and adds annotations for problems                                                           |
 | Tests (`tests.yml`)                       | Pull requests to `main` and `staging`, pushes to `staging`, and called by Build and Deploy | Runs Jest with coverage, uploads the coverage report and adds a summary to the run                                              |
 | Security (`security.yml`)                 | Pull requests to `main`, every Monday at 03:30 UTC, and called by Build and Deploy         | Runs `npm audit` on production dependencies and fails on high or critical findings                                              |
-| Terraform (`terraform.yml`)               | Pull requests to `main` that change `infra/`                                               | `terraform fmt -check` and `validate` for both stacks, then `plan` for `infra/app` with a read-only role                        |
+| Terraform (`terraform.yml`)               | Pull requests to `main` that change `infra/` or this workflow                              | `terraform fmt -check` and `validate` for both stacks, then `plan` for `infra/app` with a read-only role                        |
 | Build and Deploy (`build-and-deploy.yml`) | Pushes to `main`, or a manual run                                                          | Runs tests, lint and the audit, builds and scans the image, pushes it if the scan passes, then deploys it to EC2 after approval |
 
 Dependabot (`.github/dependabot.yml`) checks the GitHub Actions monthly and opens one pull request with any updates. The Trivy action is left out on purpose and updated by hand, because the scanner decides whether a build passes.
@@ -284,6 +283,7 @@ The usual flow:
 The workflows need:
 
 - Repository secrets `DOCKER_USERNAME` and `DOCKER_PASSWORD` (a Docker Hub access token), and `ALERT_EMAIL` for the Terraform plan.
+- `ALERT_EMAIL` as a Dependabot secret too. Dependabot's pull requests can't read repository secrets, and its action updates to `terraform.yml` run the plan.
 - A repository variable `AWS_PLAN_ROLE_ARN`, set to the `github_plan_role_arn` output of `infra/bootstrap`.
 - A `production` environment with a required reviewer, deployments limited to `main`, and the variable `AWS_DEPLOY_ROLE_ARN` set to the `github_deploy_role_arn` output of `infra/bootstrap`.
 
@@ -334,17 +334,20 @@ flowchart LR
   plan -->|read state| state
 ```
 
-On first boot, the instance's `user_data` installs Docker, points the DuckDNS name at the instance, creates a private Docker network, installs the `deploy-app` script, starts the app and starts Caddy in front of it.
+On first boot, the instance's `user_data` installs Docker, installs a per-boot script that points the DuckDNS name at the instance (cloud-init runs it on every boot), creates a private Docker network, installs the `deploy-app` script, starts the app and starts Caddy in front of it. `deploy-app` leaves the app untouched if it's already running the requested image with the same secrets, so a rollback or a re-run doesn't restart it for nothing.
 
 ### Setting it up from scratch
 
 1. Apply `infra/bootstrap` once from your machine (`terraform init`, then `terraform apply`).
 2. Create the parameters the server reads, as `SecureString`:
    - `/acquisitions/prod/DATABASE_URL`, `/acquisitions/prod/JWT_SECRET`, `/acquisitions/prod/ARCJET_KEY` (loaded into the app)
-   - `/acquisitions/infra/DUCKDNS_TOKEN` (used only at boot, never given to the app)
-3. Copy `infra/app/terraform.tfvars.example` to `terraform.tfvars` (git-ignored) and set `alert_email`.
-4. Apply `infra/app`, and confirm the SNS subscription email so alarms can reach you.
-5. Add the GitHub secrets, variables and `production` environment listed under [CI/CD](#cicd).
+   - `/acquisitions/infra/DUCKDNS_TOKEN` (used on every boot to update DuckDNS, never given to the app)
+3. Add the GitHub secrets, variables and `production` environment listed under [CI/CD](#cicd).
+4. Run Build and Deploy once from the Actions tab (Run workflow), so an image exists on Docker Hub before the server's first boot pulls it. Reject the deployment when it asks for approval, since there's no server yet. First boot stops if the pull fails, and Caddy never starts.
+5. Copy `infra/app/terraform.tfvars.example` to `terraform.tfvars` (git-ignored) and set `alert_email`.
+6. Apply `infra/app` (`terraform init`, then `terraform apply`), and confirm the SNS subscription email so alarms can reach you.
+
+The names tied to this account are set in the code: the state bucket in `infra/bootstrap/main.tf` and the backend block of `infra/app/main.tf`, the GitHub repository in the OIDC trust policies in `infra/bootstrap/main.tf`, the Docker Hub repository in `app_image` (`infra/app/variables.tf`) and the deploy job's `env` in `build-and-deploy.yml`, and the domain in `duckdns_subdomain` (`infra/app/variables.tf`) and the deploy job's `APP_URL`.
 
 ### Design choices
 
@@ -363,13 +366,12 @@ On first boot, the instance's `user_data` installs Docker, points the DuckDNS na
 | `authorization-and-errors.test.js` | `requireRole`, admin-only `GET /api/users`, and the global error handler (400, 413, 500)                                                                                   |
 | `listings.test.js`                 | Listings endpoints: auth, validation, seller and admin permissions, 404s                                                                                                   |
 | `deals.test.js`                    | Deals endpoints: validation, own-listing and non-active-listing rules, duplicate offers, who can view, accept, reject and withdraw, and 409s for deals that aren't pending |
-| `rate-limit.test.js`               | That guests, users and admins get the right rate-limit tier                                                                                                                |
+| `rate-limit.test.js`               | That guests, users and admins get the right rate-limit tier, and that rate-limited requests get `429` with `Retry-After` while bot and shield blocks get `403`             |
 
-The tests need no database or network. Each suite mocks the database config and the service it tests; the API suites also replace the Arcjet middleware with a pass-through, and the rate-limit suite mocks the Arcjet client itself. Because the services are mocked, the SQL in `src/services/` is not exercised by these tests, including the transactions behind accepting an offer and rejecting offers when a listing is withdrawn or sold. Check those changes against a Neon branch.
+The tests need no database or network. `listings`, `deals`, `authorization-and-errors` and `rate-limit` mock the database config and the service they call; the API suites replace the Arcjet middleware with a pass-through, and the rate-limit suite mocks the Arcjet client itself. `app.test.js` loads the real database client, which never connects but needs `DATABASE_URL` set to some value: CI uses a placeholder, and locally it comes from `.env`. Because the services are mocked, the SQL in `src/services/` is not exercised by these tests, including the transactions behind accepting an offer and rejecting offers when a listing is withdrawn or sold. Check those changes against a Neon branch.
 
 ## Roadmap
 
 - Run the app on Kubernetes
-- Run the Caddy container as a non-root user, and update DuckDNS on every boot
 - Pagination and indexes for the list endpoints, soft delete for listings and users
 - Integration tests against a real Neon branch

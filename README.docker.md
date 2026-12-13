@@ -23,6 +23,7 @@ This app connects to Postgres through [Neon](https://neon.com). Locally, it talk
 - A Neon account and project ([console.neon.tech](https://console.neon.tech))
 - Your Neon **API key** (Account Settings → API Keys) and **Project ID** (Project Settings → General)
 - An Arcjet key
+- On Windows, npm set to run scripts in Git Bash, because `npm run dev:docker` runs a bash script (see [Prerequisites in README.md](README.md#prerequisites))
 
 ### Setup
 
@@ -86,7 +87,7 @@ Migrations don't need any of this. `drizzle-kit` reads the root `drizzle.config.
 
 Production isn't started from your machine. Merging to `main` runs the Build and Deploy workflow, which tests and builds the image, waits for approval, migrates the production database and then runs the new image on EC2. The steps are in the [CI/CD section of README.md](README.md#cicd).
 
-The production values (`DATABASE_URL`, `JWT_SECRET`, `ARCJET_KEY`) live in SSM Parameter Store under `/acquisitions/prod`, never in a file in the repo or on your machine. On every deploy, the `deploy-app` script on the server reads them into `/etc/acquisitions.env` (readable only by root) and starts the container with `--env-file`.
+The production values (`DATABASE_URL`, `JWT_SECRET`, `ARCJET_KEY`) live in SSM Parameter Store under `/acquisitions/prod`, never in a file in the repo or on your machine. On every deploy, the `deploy-app` script on the server reads them into a new file readable only by root. If the image or any value changed, it moves that file to `/etc/acquisitions.env` and starts the container with `--env-file`. If neither changed, it leaves the running container alone.
 
 `JWT_SECRET` is required: with `NODE_ENV=production`, the app refuses to start without it.
 
@@ -110,7 +111,7 @@ Nothing in the application code hardcodes which database to use. It always just 
 | `Dockerfile`             | Multi-stage build: `development` (hot reload, full deps) and `production` (minimal, non-root, healthcheck) targets |
 | `docker-compose.dev.yml` | Runs `app` (dev target) + `neon-local` proxy, creates ephemeral branches                                           |
 | `.env.development`       | Dev env vars: Neon Local/API credentials, no `DATABASE_URL` (set in compose instead)                               |
-| `.dockerignore`          | Keeps `node_modules`, `.git`, `.env*`, logs, etc. out of the build context                                         |
+| `.dockerignore`          | Keeps `node_modules`, `.git`, `.env*`, logs, `infra/`, Trivy's CI cache and report, etc. out of the build context  |
 
 ---
 
@@ -118,5 +119,5 @@ Nothing in the application code hardcodes which database to use. It always just 
 
 - **Rotate any credentials that were ever committed or shared in plaintext.** If your `.env` has ever had real values in a shared archive, repo, or chat, treat them as compromised and regenerate them in the Neon and Arcjet consoles.
 - **Neon Local image/version**: this setup uses `neondatabase/neon_local:latest`. For anything beyond local dev, pin to a specific tag instead of `latest` so builds are reproducible.
-- **bcrypt native bindings**: the Dockerfile installs `libc6-compat`, a glibc compatibility layer for Alpine, so `bcrypt`'s compiled module loads correctly. If you ever see bcrypt or "shared library" errors in the container, that's the first thing to check.
+- **bcrypt on Alpine**: bcrypt 6 ships prebuilt binaries for both glibc and Alpine's musl C library, so it loads in the Alpine image without compiling anything and without `libc6-compat` (a glibc compatibility layer for Alpine). If you ever see "shared library" errors from a native module, check whether it has a musl build.
 - Full Neon Local reference: <https://neon.com/docs/local/neon-local>
