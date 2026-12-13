@@ -17,3 +17,8 @@ docker-compose*.yml
 # Trivy's database and report, written to the workspace by the scan step in CI
 .cache
 trivy-report.txt
+# Not needed in the image. infra/ holds Terraform's provider downloads
+# (.terraform) on a machine that has run terraform init.
+infra
+coverage
+.neon_local
