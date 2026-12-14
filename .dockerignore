@@ -22,3 +22,5 @@ trivy-report.txt
 infra
 coverage
 .neon_local
+# CI workflows and the Dependabot config
+.github

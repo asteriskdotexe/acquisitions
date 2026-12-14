@@ -5,7 +5,9 @@ import winston from 'winston';
 // deploy and grow without limit, so they're only used outside production.
 const isProduction = process.env.NODE_ENV === 'production';
 
-const developmentTransports = [
+// A function, so these are only created outside production: a File transport
+// creates the logs folder as soon as it's constructed, even if it's never used.
+const developmentTransports = () => [
   // error and above go to error.log, info and above to combined.log
   new winston.transports.File({ filename: 'logs/error.log', level: 'error' }),
   new winston.transports.File({ filename: 'logs/combined.log' }),
@@ -28,7 +30,7 @@ const logger = winston.createLogger({
   defaultMeta: { service: 'acquisitions-api' },
   transports: isProduction
     ? [new winston.transports.Console()]
-    : developmentTransports,
+    : developmentTransports(),
 });
 
 export default logger;
