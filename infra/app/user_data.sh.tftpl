@@ -78,12 +78,16 @@ if [ "$RUNNING" = "$WANTED" ] && cmp -s "$NEW_ENV" "$ENV_FILE"; then
 fi
 mv "$NEW_ENV" "$ENV_FILE"
 
-# No published port: only Caddy, on the same network, can reach the app
+# No published port: only Caddy, on the same network, can reach the app. The
+# image already runs it as a non-root user. It also gets every Linux capability
+# dropped and no way to gain new ones, since it needs none.
 docker rm -f acquisitions 2>/dev/null || true
 docker run -d \
   --name acquisitions \
   --restart unless-stopped \
   --network web \
+  --cap-drop ALL \
+  --security-opt no-new-privileges \
   --log-driver awslogs \
   --log-opt awslogs-region="${region}" \
   --log-opt awslogs-group="${log_group}" \
@@ -91,6 +95,11 @@ docker run -d \
   -e NODE_ENV=production \
   -e PORT=3000 \
   "$IMAGE"
+
+# Remove images no container uses, like the one this deploy replaced, so they
+# don't fill the disk. A rollback pulls its image again by digest. A failed
+# cleanup doesn't fail the deploy.
+docker image prune -af | tail -n 1 || echo "Image cleanup failed, continuing"
 
 echo "Deployed $IMAGE"
 SCRIPT
