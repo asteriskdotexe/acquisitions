@@ -13,6 +13,7 @@ COPY package.json package-lock.json ./
 #############################################
 # deps-dev: full dependency set (incl. devDependencies)
 # Used by the "development" stage for `npm run dev` (eslint, drizzle-kit, etc.)
+# A separate stage, so npm's download cache stays out of the development image
 #############################################
 FROM base AS deps-dev
 RUN npm ci
@@ -54,9 +55,6 @@ FROM base AS production
 
 ENV NODE_ENV=production
 
-COPY --from=deps-prod /app/node_modules ./node_modules
-COPY . .
-
 # The app is started with node directly, so npm, npx, corepack and yarn from
 # the base image aren't needed at runtime. Removing them takes their bundled
 # dependencies out of the image, which is where every Trivy finding came from.
@@ -64,9 +62,13 @@ RUN rm -rf /usr/local/lib/node_modules \
   /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
   /usr/local/bin/yarn /usr/local/bin/yarnpkg /opt/yarn-*
 
-RUN addgroup -S appgroup \
-  && adduser -S appuser -G appgroup \
-  && chown -R appuser:appgroup /app
+RUN addgroup -S appgroup && adduser -S appuser -G appgroup
+
+# Only what the app needs at runtime: its dependencies and its code.
+# package.json is already here from the base stage. The files stay owned by
+# root, so the app can read them but not change them.
+COPY --from=deps-prod /app/node_modules ./node_modules
+COPY src ./src
 
 USER appuser
 
