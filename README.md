@@ -37,7 +37,7 @@ flowchart LR
 3. The deploy job waits for manual approval in the `production` environment.
 4. Once approved, it logs into AWS through OIDC with the deploy role, so no AWS keys are stored in GitHub.
 5. It runs the database migrations against production, reading `DATABASE_URL` from SSM Parameter Store.
-6. It tells the instance to deploy the new image through SSM Run Command. The instance loads the app's secrets from Parameter Store, pulls the image and replaces the container, or leaves it running if it already has that image and the same secrets.
+6. It tells the instance to deploy the new image through SSM Run Command. The instance loads the app's secrets from Parameter Store, pulls the image and replaces the container, or leaves it running if it already has that image and the same secrets. After replacing it, the instance removes images no container uses, so old ones don't fill the disk.
 7. It checks `/health`. If the deploy or the health check fails, it redeploys the image that was running before.
 
 **A user request**
@@ -51,15 +51,15 @@ flowchart LR
 
 - **Infrastructure as code:** Terraform defines the VPC, subnet, internet gateway, security group, IAM roles, the EC2 instance, CloudWatch logging and alarms. State lives in a versioned, encrypted S3 bucket with S3-native locking. A separate `bootstrap` stack creates that bucket and the GitHub OIDC roles.
 - **No long-lived AWS keys:** GitHub Actions logs into AWS through OIDC. The deploy role only works for jobs in the `production` environment of this repository, and the plan role only for its pull requests. The plan role is read-only and explicitly denied the app's secrets in Parameter Store.
-- **CI/CD with an approval gate:** every pull request runs tests, ESLint, Prettier, a dependency audit and (for `infra/` changes) `terraform fmt`, `validate` and `plan`. Merging to `main` builds, scans and pushes the image, then waits for manual approval before deploying.
+- **CI/CD with an approval gate:** every pull request to `main` runs tests, ESLint, Prettier, a dependency audit and (for `infra/` changes) `terraform fmt`, `validate` and `plan`. Merging to `main` builds, scans and pushes the image, then waits for manual approval before deploying.
 - **Automatic rollback:** before deploying, the pipeline records the running image by its registry digest. If the deploy or the health check fails, it puts that exact image back and checks health again.
 - **Migrations in the pipeline:** Drizzle migrations run against production before the new container starts. If they fail, the old version keeps running.
 - **HTTPS:** Caddy terminates TLS with a Let's Encrypt certificate it renews itself, and redirects HTTP to HTTPS. Caddy runs as a non-root user with every Linux capability dropped, since it's the container facing the internet. The app container has no published port, so only Caddy can reach it. On every boot the server points its DuckDNS name at its current public IP, so the domain follows the instance after a stop and start.
 - **Secrets in SSM Parameter Store:** the server reads them at deploy time into a root-only env file. Nothing secret is in the repo, the image or Terraform state.
 - **Hardened instance:** no SSH (managed through SSM Session Manager), IMDSv2 required with a hop limit of 1 so containers can't read the instance role's credentials, an encrypted root volume, and IAM policies scoped to single resources where possible.
 - **Monitoring:** the app container's logs go to CloudWatch Logs, kept for 7 days. Alarms email through SNS when the app logs an error or the instance fails a status check. Expected client mistakes, like a wrong password, an expired token or a missing listing, are logged as warnings, so the alarm only fires for real problems.
-- **Supply chain checks:** `npm audit` blocks deploys on high or critical vulnerabilities in production dependencies, and runs weekly. Trivy scans every image before it's pushed and fails the build on any high or critical finding that has a fix. The Trivy action is pinned by commit SHA and updated by hand, and Dependabot opens a monthly pull request for the other GitHub Actions.
-- **Docker multi-stage build:** one Dockerfile with a `development` target (hot reload) and a `production` target that has only production dependencies and no npm. It starts the app with `node` directly, runs as a non-root user, shuts down cleanly on `SIGTERM` and has a health check.
+- **Supply chain checks:** `npm audit` blocks deploys on high or critical vulnerabilities in production dependencies, and runs weekly. Trivy scans every image before it's pushed and fails the build on any high or critical finding that has a fix. The Trivy and `setup-terraform` actions are pinned by commit SHA and updated by hand, and Dependabot opens a monthly pull request for the other GitHub Actions.
+- **Docker multi-stage build:** one Dockerfile with a `development` target (hot reload) and a `production` target that holds only the app's code (`src/`), its package files and its production dependencies, with no npm. Those files are owned by root, so the app can read them but not change them. The image starts the app with `node` directly, runs it as a non-root user, shuts down cleanly on `SIGTERM` and has a health check. On the server, the app container also runs with every Linux capability dropped and no way to gain new ones.
 
 ## Tech stack
 
@@ -248,7 +248,7 @@ More detail on the Docker setup is in [README.docker.md](README.docker.md).
 
 | Script                               | What it does                                       |
 | ------------------------------------ | -------------------------------------------------- |
-| `npm run dev`                        | Run the app on the host with `node --watch`        |
+| `npm run dev`                        | What the dev container runs (`node --watch`)       |
 | `npm run db:generate`                | Generate a migration from the models               |
 | `npm run db:migrate`                 | Apply migrations to the database in `DATABASE_URL` |
 | `npm run db:studio`                  | Open Drizzle Studio                                |
@@ -264,7 +264,7 @@ More detail on the Docker setup is in [README.docker.md](README.docker.md).
 | Terraform (`terraform.yml`)               | Pull requests to `main` that change `infra/` or this workflow                              | `terraform fmt -check` and `validate` for both stacks, then `plan` for `infra/app` with a read-only role                        |
 | Build and Deploy (`build-and-deploy.yml`) | Pushes to `main`, or a manual run                                                          | Runs tests, lint and the audit, builds and scans the image, pushes it if the scan passes, then deploys it to EC2 after approval |
 
-Dependabot (`.github/dependabot.yml`) checks the GitHub Actions monthly and opens one pull request with any updates. The Trivy action is left out on purpose and updated by hand, because the scanner decides whether a build passes.
+Dependabot (`.github/dependabot.yml`) checks the GitHub Actions monthly and opens one pull request with any updates. Two actions are left out on purpose and updated by hand: the Trivy action, because the scanner decides whether a build passes, and `setup-terraform`, which is pinned by commit SHA until HashiCorp confirms its credentials were rotated after its December 2026 CI breach (HCSEC-2026-64).
 
 The usual flow:
 
@@ -334,7 +334,7 @@ flowchart LR
   plan -->|read state| state
 ```
 
-On first boot, the instance's `user_data` installs Docker, installs a per-boot script that points the DuckDNS name at the instance (cloud-init runs it on every boot), creates a private Docker network, installs the `deploy-app` script, starts the app and starts Caddy in front of it. `deploy-app` leaves the app untouched if it's already running the requested image with the same secrets, so a rollback or a re-run doesn't restart it for nothing.
+On first boot, the instance's `user_data` installs Docker, installs a per-boot script that points the DuckDNS name at the instance (cloud-init runs it on every boot), creates a private Docker network, installs the `deploy-app` script, starts the app and starts Caddy in front of it. `deploy-app` leaves the app untouched if it's already running the requested image with the same secrets, so a rollback or a re-run doesn't restart it for nothing. When it does replace the container, it then removes images no container uses, so old images don't fill the instance's 8 GB disk. A rollback pulls its image again by digest, so nothing it needs is lost. A failed cleanup doesn't fail the deploy.
 
 ### Setting it up from scratch
 

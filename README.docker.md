@@ -7,7 +7,7 @@ This app connects to Postgres through [Neon](https://neon.com). Locally, it talk
 |                   | Development                                                                                          | Production                                                                          |
 | ----------------- | ---------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------- |
 | How it runs       | `docker-compose.dev.yml`                                                                             | `docker run` on EC2, started by `deploy-app` (see [README.md](README.md#cicd))      |
-| Dockerfile target | `development` (hot reload via `node --watch`)                                                        | `production` (minimal image, non-root user)                                         |
+| Dockerfile target | `development` (hot reload via `node --watch`)                                                        | `production` (app code and production dependencies only, non-root user)             |
 | Database          | Neon Local proxy container, creates/destroys an ephemeral branch each run                            | Your real Neon Cloud database, connected directly                                   |
 | `DATABASE_URL`    | Fixed local value, hardcoded in `docker-compose.dev.yml` (`postgres://neon:npg@neon-local:5432/...`) | Your Neon connection string, stored in SSM Parameter Store                          |
 | Env file          | `.env.development`                                                                                   | `/etc/acquisitions.env` on the server, written by `deploy-app` from Parameter Store |
@@ -87,7 +87,7 @@ Migrations don't need any of this. `drizzle-kit` reads the root `drizzle.config.
 
 Production isn't started from your machine. Merging to `main` runs the Build and Deploy workflow, which tests and builds the image, waits for approval, migrates the production database and then runs the new image on EC2. The steps are in the [CI/CD section of README.md](README.md#cicd).
 
-The production values (`DATABASE_URL`, `JWT_SECRET`, `ARCJET_KEY`) live in SSM Parameter Store under `/acquisitions/prod`, never in a file in the repo or on your machine. On every deploy, the `deploy-app` script on the server reads them into a new file readable only by root. If the image or any value changed, it moves that file to `/etc/acquisitions.env` and starts the container with `--env-file`. If neither changed, it leaves the running container alone.
+The production values (`DATABASE_URL`, `JWT_SECRET`, `ARCJET_KEY`) live in SSM Parameter Store under `/acquisitions/prod`, never in a file in the repo or on your machine. On every deploy, the `deploy-app` script on the server reads them into a new file readable only by root. If the image or any value changed, it moves that file to `/etc/acquisitions.env` and starts the container with `--env-file`, then removes images no container uses so old ones don't fill the disk. If neither changed, it leaves the running container alone.
 
 `JWT_SECRET` is required: with `NODE_ENV=production`, the app refuses to start without it.
 
@@ -106,12 +106,12 @@ Nothing in the application code hardcodes which database to use. It always just 
 
 ## 4. File reference
 
-| File                     | Purpose                                                                                                            |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------ |
-| `Dockerfile`             | Multi-stage build: `development` (hot reload, full deps) and `production` (minimal, non-root, healthcheck) targets |
-| `docker-compose.dev.yml` | Runs `app` (dev target) + `neon-local` proxy, creates ephemeral branches                                           |
-| `.env.development`       | Dev env vars: Neon Local/API credentials, no `DATABASE_URL` (set in compose instead)                               |
-| `.dockerignore`          | Keeps `node_modules`, `.git`, `.env*`, logs, `infra/`, Trivy's CI cache and report, etc. out of the build context  |
+| File                     | Purpose                                                                                                                                          |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `Dockerfile`             | Multi-stage build: `development` (hot reload, full deps) and `production` (only the app code and production deps, non-root, healthcheck) targets |
+| `docker-compose.dev.yml` | Runs `app` (dev target) + `neon-local` proxy, creates ephemeral branches                                                                         |
+| `.env.development`       | Dev env vars: Neon Local/API credentials, no `DATABASE_URL` (set in compose instead)                                                             |
+| `.dockerignore`          | Keeps `node_modules`, `.git`, `.env*`, logs, `infra/`, `.github/`, Trivy's CI cache and report, etc. out of the build context                    |
 
 ---
 
