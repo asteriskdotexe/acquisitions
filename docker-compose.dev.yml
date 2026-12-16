@@ -36,13 +36,21 @@ services:
       DATABASE_URL: postgres://neon:npg@neon-local:5432/neondb?sslmode=require
     ports:
       - '3000:3000'
-    volumes:
-      # Your src/ and package.json replace the image's copies, so `node --watch`
-      # (the development stage's command) reloads on every change. Only these
-      # two are mounted, so the container keeps the node_modules built into
-      # the image, and your host's node_modules never reaches it.
-      - ./src:/app/src
-      - ./package.json:/app/package.json
+    # Compose Watch (started by `up --watch` in dev-setup.sh). Compose watches
+    # your files on the host and copies changes into the container, so
+    # `node --watch` (the development stage's command) sees them and restarts.
+    # A bind mount can't do this on Windows: file change events from a Windows
+    # drive never reach the Linux container.
+    develop:
+      watch:
+        - action: sync
+          path: ./src
+          target: /app/src
+        # New or changed dependencies need a fresh `npm ci`, so rebuild the image
+        - action: rebuild
+          path: package.json
+        - action: rebuild
+          path: package-lock.json
     depends_on:
       neon-local:
         condition: service_healthy

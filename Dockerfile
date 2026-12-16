@@ -41,8 +41,9 @@ COPY . .
 
 EXPOSE 3000
 
-# `node --watch` restarts the process on file changes; combined with a bind
-# mount in docker-compose.dev.yml, this gives you live reload in the container.
+# `node --watch` restarts the process on file changes; Compose Watch in
+# docker-compose.dev.yml copies your edits into the container, which gives you
+# live reload.
 CMD ["npm", "run", "dev"]
 
 

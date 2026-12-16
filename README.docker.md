@@ -44,7 +44,7 @@ This app connects to Postgres through [Neon](https://neon.com). Locally, it talk
 
    You don't need to set `DATABASE_URL` here. `docker-compose.dev.yml` points it at the Neon Local container, and its value overrides anything in this file.
 
-   Also create `.env` with `DATABASE_URL` set to your **staging** branch's connection string. It is only used on your host, to run migrations in step 2.
+   Also create `.env` with `DATABASE_URL` set to your **staging** branch's connection string. It is only used on your host: by the migrations in step 2, and by the tests, which need it set but never connect to it.
 
 2. Start everything:
 
@@ -52,9 +52,11 @@ This app connects to Postgres through [Neon](https://neon.com). Locally, it talk
    npm run dev:docker
    ```
 
-   This runs `scripts/dev-setup.sh`. It first applies migrations **on your host** with `npm run db:migrate`, against the staging branch in `.env`, and then runs `docker compose -f docker-compose.dev.yml up --build`, which starts two containers:
+   This runs `scripts/dev-setup.sh`. It first applies migrations **on your host** with `npm run db:migrate`, against the staging branch in `.env`, and then runs `docker compose -f docker-compose.dev.yml up --build --watch`, which starts two containers. If the migration fails, the script stops there and starts nothing.
    - **`neon-local`**: connects to your Neon project using the API key, creates a brand-new ephemeral branch off `PARENT_BRANCH_ID` (staging, so it already has the schema that was just migrated), and exposes a Postgres endpoint on `localhost:5432`.
-   - **`app`**: your Express app, built from the Dockerfile's `development` stage, running `npm run dev` (`node --watch`) so code changes under `src/` reload automatically. Your local `src/` folder is bind-mounted in, so you edit on your host and the container picks it up.
+   - **`app`**: your Express app, built from the Dockerfile's `development` stage, running `npm run dev` (`node --watch`). `--watch` turns on [Compose Watch](https://docs.docker.com/compose/how-tos/file-watch/): Compose watches `src/` on your host and copies every change into the container, where `node --watch` restarts the app. When `package.json` or `package-lock.json` changes, for example after `npm install <package>` on your host, Compose rebuilds the image and replaces the container instead.
+
+   Compose Watch is used instead of a bind mount because Linux containers only get file change events for files stored in a Linux filesystem. On Windows, with the project on a Windows drive, a bind-mounted file changes in the container but `node --watch` is never told, so the app doesn't reload.
 
 3. The app is now at **http://localhost:3000**. The database is a fresh, isolated Neon branch, so nothing you do to it touches staging or production.
 
@@ -109,7 +111,7 @@ Nothing in the application code hardcodes which database to use. It always just 
 | File                     | Purpose                                                                                                                                          |
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `Dockerfile`             | Multi-stage build: `development` (hot reload, full deps) and `production` (only the app code and production deps, non-root, healthcheck) targets |
-| `docker-compose.dev.yml` | Runs `app` (dev target) + `neon-local` proxy, creates ephemeral branches                                                                         |
+| `docker-compose.dev.yml` | Runs `app` (dev target) + `neon-local` proxy, creates ephemeral branches, syncs code changes into `app` (Compose Watch)                          |
 | `.env.development`       | Dev env vars: Neon Local/API credentials, no `DATABASE_URL` (set in compose instead)                                                             |
 | `.dockerignore`          | Keeps `node_modules`, `.git`, `.env*`, logs, `infra/`, `.github/`, Trivy's CI cache and report, etc. out of the build context                    |
 

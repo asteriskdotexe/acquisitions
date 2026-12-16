@@ -1,9 +1,13 @@
 #!/bin/bash
 
-# Development startup script for Acquisition App with Neon Local
+# Development startup script for the Acquisitions API with Neon Local
 # This script starts the application in development mode with Neon Local
 
-echo "🚀 Starting Acquisition App in Development Mode"
+# Stop at the first command that fails, e.g. a failed migration, instead of
+# starting the containers anyway
+set -e
+
+echo "🚀 Starting Acquisitions API in Development Mode"
 echo "================================================"
 
 # Check if .env.development exists
@@ -38,4 +42,4 @@ echo ""
 echo "To stop the environment, press Ctrl+C or run: docker compose -f docker-compose.dev.yml down"
 echo ""
 
-docker compose -f docker-compose.dev.yml up --build
+docker compose -f docker-compose.dev.yml up --build --watch

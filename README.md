@@ -197,7 +197,7 @@ More detail on the Docker setup is in [README.docker.md](README.docker.md).
 ### Prerequisites
 
 - Node.js 22 and npm
-- Docker Desktop (or Docker Engine with Compose)
+- Docker Desktop (or Docker Engine with Compose 2.22 or newer, for Compose Watch)
 - A Neon project with a staging branch, plus a Neon API key
 - An Arcjet key
 - On Windows, Git for Windows, with npm set to run scripts in Git Bash. `npm test` sets environment variables inline and `npm run dev:docker` runs a bash script, so both need a POSIX shell:
@@ -223,7 +223,7 @@ More detail on the Docker setup is in [README.docker.md](README.docker.md).
 
    | File               | Set these                                                                                                                                                                                                |
    | ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-   | `.env`             | `DATABASE_URL` (the staging branch's connection string), `ARCJET_KEY`                                                                                                                                    |
+   | `.env`             | `DATABASE_URL` (the staging branch's connection string). It's only used on your host, by migrations and by the tests, which never connect to it.                                                         |
    | `.env.development` | `ARCJET_KEY`, plus the Neon Local settings `NEON_API_KEY`, `NEON_PROJECT_ID` and `PARENT_BRANCH_ID` (the staging branch's id). `DATABASE_URL` isn't needed; Docker Compose points the app at Neon Local. |
 
    `JWT_SECRET` is required when `NODE_ENV=production`, and the app refuses to start without it. When it isn't set in development and tests, a built-in dev-only secret is used and a warning is logged.
@@ -235,6 +235,8 @@ More detail on the Docker setup is in [README.docker.md](README.docker.md).
    ```
 
    This migrates staging, then starts Neon Local and the app with hot reload. The app is at http://localhost:3000. Stop it with `Ctrl+C` or `docker compose -f docker-compose.dev.yml down`.
+
+   The app itself always runs in Docker, against its own temporary database branch. Node on your machine is only used for migrations, tests, linting and formatting.
 
 4. Run the checks:
 
