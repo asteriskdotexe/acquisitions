@@ -9,7 +9,7 @@ echo "================================================"
 # Check if .env.development exists
 if [ ! -f .env.development ]; then
     echo "❌ Error: .env.development file not found!"
-    echo "   Please copy .env.development from the template and update with your Neon credentials."
+    echo "   Create it from .env.example and add your Neon Local settings (see README.docker.md)."
     exit 1
 fi
 
@@ -18,15 +18,6 @@ if ! docker info >/dev/null 2>&1; then
     echo "❌ Error: Docker is not running!"
     echo "   Please start Docker Desktop and try again."
     exit 1
-fi
-
-# Create .neon_local directory if it doesn't exist
-mkdir -p .neon_local
-
-# Add .neon_local to .gitignore if not already present
-if ! grep -q ".neon_local/" .gitignore 2>/dev/null; then
-    echo ".neon_local/" >> .gitignore
-    echo "✅ Added .neon_local/ to .gitignore"
 fi
 
 echo "📦 Building and starting development containers..."

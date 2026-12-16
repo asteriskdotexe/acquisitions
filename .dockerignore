@@ -21,6 +21,5 @@ trivy-report.txt
 # (.terraform) on a machine that has run terraform init.
 infra
 coverage
-.neon_local
 # CI workflows and the Dependabot config
 .github

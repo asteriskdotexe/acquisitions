@@ -37,12 +37,12 @@ services:
     ports:
       - '3000:3000'
     volumes:
-      # Bind-mount source for live reload (used with `node --watch` in the
-      # Dockerfile's development stage); node_modules stays inside the
-      # container so your host's installed packages never clash with it.
+      # Your src/ and package.json replace the image's copies, so `node --watch`
+      # (the development stage's command) reloads on every change. Only these
+      # two are mounted, so the container keeps the node_modules built into
+      # the image, and your host's node_modules never reaches it.
       - ./src:/app/src
       - ./package.json:/app/package.json
-      - /app/node_modules
     depends_on:
       neon-local:
         condition: service_healthy
