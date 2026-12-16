@@ -1,15 +1,19 @@
 #!/bin/bash
 
-# Development startup script for Acquisition App with Neon Local
+# Development startup script for the Acquisitions API with Neon Local
 # This script starts the application in development mode with Neon Local
 
-echo "🚀 Starting Acquisition App in Development Mode"
+# Stop at the first command that fails, e.g. a failed migration, instead of
+# starting the containers anyway
+set -e
+
+echo "🚀 Starting Acquisitions API in Development Mode"
 echo "================================================"
 
 # Check if .env.development exists
 if [ ! -f .env.development ]; then
     echo "❌ Error: .env.development file not found!"
-    echo "   Please copy .env.development from the template and update with your Neon credentials."
+    echo "   Create it from .env.example and add your Neon Local settings (see README.docker.md)."
     exit 1
 fi
 
@@ -18,15 +22,6 @@ if ! docker info >/dev/null 2>&1; then
     echo "❌ Error: Docker is not running!"
     echo "   Please start Docker Desktop and try again."
     exit 1
-fi
-
-# Create .neon_local directory if it doesn't exist
-mkdir -p .neon_local
-
-# Add .neon_local to .gitignore if not already present
-if ! grep -q ".neon_local/" .gitignore 2>/dev/null; then
-    echo ".neon_local/" >> .gitignore
-    echo "✅ Added .neon_local/ to .gitignore"
 fi
 
 echo "📦 Building and starting development containers..."
@@ -47,4 +42,4 @@ echo ""
 echo "To stop the environment, press Ctrl+C or run: docker compose -f docker-compose.dev.yml down"
 echo ""
 
-docker compose -f docker-compose.dev.yml up --build
+docker compose -f docker-compose.dev.yml up --build --watch

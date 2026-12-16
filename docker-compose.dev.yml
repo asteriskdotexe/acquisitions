@@ -36,13 +36,21 @@ services:
       DATABASE_URL: postgres://neon:npg@neon-local:5432/neondb?sslmode=require
     ports:
       - '3000:3000'
-    volumes:
-      # Bind-mount source for live reload (used with `node --watch` in the
-      # Dockerfile's development stage); node_modules stays inside the
-      # container so your host's installed packages never clash with it.
-      - ./src:/app/src
-      - ./package.json:/app/package.json
-      - /app/node_modules
+    # Compose Watch (started by `up --watch` in dev-setup.sh). Compose watches
+    # your files on the host and copies changes into the container, so
+    # `node --watch` (the development stage's command) sees them and restarts.
+    # A bind mount can't do this on Windows: file change events from a Windows
+    # drive never reach the Linux container.
+    develop:
+      watch:
+        - action: sync
+          path: ./src
+          target: /app/src
+        # New or changed dependencies need a fresh `npm ci`, so rebuild the image
+        - action: rebuild
+          path: package.json
+        - action: rebuild
+          path: package-lock.json
     depends_on:
       neon-local:
         condition: service_healthy

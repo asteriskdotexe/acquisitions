@@ -5,7 +5,6 @@ node_modules
 .env.*.local
 logs
 *.log
-.neon_local/
 coverage/
 
 # Terraform

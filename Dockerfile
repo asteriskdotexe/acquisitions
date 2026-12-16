@@ -12,7 +12,8 @@ COPY package.json package-lock.json ./
 
 #############################################
 # deps-dev: full dependency set (incl. devDependencies)
-# Used by the "development" stage for `npm run dev` (eslint, drizzle-kit, etc.)
+# Used by the "development" stage, so tools like ESLint and Jest work inside
+# the dev container too
 # A separate stage, so npm's download cache stays out of the development image
 #############################################
 FROM base AS deps-dev
@@ -38,12 +39,11 @@ ENV NODE_ENV=development
 COPY --from=deps-dev /app/node_modules ./node_modules
 COPY . .
 
-RUN mkdir -p logs
-
 EXPOSE 3000
 
-# `node --watch` restarts the process on file changes; combined with a bind
-# mount in docker-compose.dev.yml, this gives you live reload in the container.
+# `node --watch` restarts the process on file changes; Compose Watch in
+# docker-compose.dev.yml copies your edits into the container, which gives you
+# live reload.
 CMD ["npm", "run", "dev"]
 
 
