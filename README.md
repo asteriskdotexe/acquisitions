@@ -26,6 +26,7 @@ flowchart LR
   ssm -->|secrets| ec2
   app --> neon
   app -->|logs| cw
+  caddy -->|logs| cw
 ```
 
 ### How it fits together
@@ -45,7 +46,7 @@ flowchart LR
 1. The browser connects over HTTPS to Caddy on the instance.
 2. Caddy decrypts it and forwards it over a private Docker network to the app container, which isn't reachable from outside. Caddy adds the visitor's IP in `X-Forwarded-For`, and the app trusts exactly one proxy hop, so its logs show the real visitor IP.
 3. The app reads and writes data in Neon Postgres.
-4. The app's logs go to CloudWatch Logs. An error in the logs, or a failed instance status check, triggers an alarm that sends an email through SNS.
+4. The app's and Caddy's logs go to CloudWatch Logs. An error logged by the app, an error of Caddy's own (like a failed certificate renewal), or a failed instance status check triggers an alarm that sends an email through SNS.
 
 ## DevOps highlights
 
@@ -57,7 +58,7 @@ flowchart LR
 - **HTTPS:** Caddy terminates TLS with a Let's Encrypt certificate it renews itself, and redirects HTTP to HTTPS. Caddy runs as a non-root user with every Linux capability dropped, since it's the container facing the internet. The app container has no published port, so only Caddy can reach it. On every boot the server points its DuckDNS name at its current public IP, so the domain follows the instance after a stop and start.
 - **Secrets in SSM Parameter Store:** the server reads them at deploy time into a root-only env file. Nothing secret is in the repo, the image or Terraform state.
 - **Hardened instance:** no SSH (managed through SSM Session Manager), IMDSv2 required with a hop limit of 1 so containers can't read the instance role's credentials, an encrypted root volume, and IAM policies scoped to single resources where possible.
-- **Monitoring:** the app container's logs go to CloudWatch Logs, kept for 7 days. Alarms email through SNS when the app logs an error or the instance fails a status check. Expected client mistakes, like a wrong password, an expired token or a missing listing, are logged as warnings, so the alarm only fires for real problems.
+- **Monitoring:** the app's and Caddy's logs go to CloudWatch Logs, each in its own log group, kept for 7 days. Alarms email through SNS when the app logs an error, Caddy logs an error of its own (like a failed certificate renewal), or the instance fails a status check. Expected client mistakes, like a wrong password, an expired token or a missing listing, are logged as warnings, so the app's alarm only fires for real problems. Caddy's errors for single requests it couldn't pass to the app, for example during a deploy, stay in its logs without an alarm.
 - **Supply chain checks:** `npm audit` blocks deploys on high or critical vulnerabilities in production dependencies, and runs weekly. Trivy scans every image before it's pushed and fails the build on any high or critical finding that has a fix. The Trivy and `setup-terraform` actions are pinned by commit SHA and updated by hand, and Dependabot opens a monthly pull request for the other GitHub Actions.
 - **Docker multi-stage build:** one Dockerfile with a `development` target (hot reload) and a `production` target that holds only the app's code (`src/`), its package files and its production dependencies, with no npm. Those files are owned by root, so the app can read them but not change them. The image starts the app with `node` directly, runs it as a non-root user, shuts down cleanly on `SIGTERM` and has a health check. On the server, the app container also runs with every Linux capability dropped and no way to gain new ones.
 
@@ -293,10 +294,10 @@ The workflows need:
 
 Everything runs in `ap-south-1`, in two Terraform stacks:
 
-| Stack             | Creates                                                                                                                                                                             | State                      |
-| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
-| `infra/bootstrap` | The S3 state bucket (versioned, encrypted, public access blocked), the GitHub OIDC provider, the deploy role and the read-only plan role                                            | Local file, created once   |
-| `infra/app`       | VPC, public subnet, internet gateway, route table, security group (80 and 443 in), instance role, `t3.micro` Amazon Linux 2023 instance, CloudWatch log group, alarms and SNS topic | S3, with S3-native locking |
+| Stack             | Creates                                                                                                                                                                                              | State                      |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
+| `infra/bootstrap` | The S3 state bucket (versioned, encrypted, public access blocked), the GitHub OIDC provider, the deploy role and the read-only plan role                                                             | Local file, created once   |
+| `infra/app`       | VPC, public subnet, internet gateway, route table, security group (80 and 443 in), instance role, `t3.micro` Amazon Linux 2023 instance, CloudWatch log groups (app and Caddy), alarms and SNS topic | S3, with S3-native locking |
 
 ```mermaid
 flowchart LR
@@ -325,7 +326,7 @@ flowchart LR
   ec2 -.-> role
   role -->|read secrets| params
   role -->|write logs| logs
-  logs -->|error metric filter| alarms
+  logs -->|error metric filters| alarms
   ec2 -->|status checks| alarms
   alarms --> sns
   sns -->|email| inbox[Alert email]

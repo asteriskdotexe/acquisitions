@@ -193,6 +193,7 @@ resource "aws_instance" "app" {
     param_path          = "/acquisitions/prod"
     app_image           = var.app_image
     log_group           = aws_cloudwatch_log_group.app.name
+    caddy_log_group     = aws_cloudwatch_log_group.caddy.name
     duckdns_subdomain   = var.duckdns_subdomain
     duckdns_token_param = local.duckdns_token_param
     domain              = local.domain
