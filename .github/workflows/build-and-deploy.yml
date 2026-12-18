@@ -70,6 +70,10 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha #GitHub's own cache storage for Actions
           cache-to: type=gha,mode=max
+          # Always rebuild the production stage, so its apk upgrade picks up
+          # Alpine's latest fixes instead of reusing an old cached layer. The
+          # result still goes to the cache, so the push below reuses it.
+          no-cache-filters: production
 
       # Fails the job on any HIGH or CRITICAL finding that has a fix, so the
       # image is never pushed or deployed. Findings without a fix are skipped.
