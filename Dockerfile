@@ -55,6 +55,12 @@ FROM base AS production
 
 ENV NODE_ENV=production
 
+# Alpine publishes fixes for its system packages, like busybox, before the
+# official Node image is rebuilt with them. Upgrading them here keeps a fixed
+# vulnerability from blocking the deploy until the base image catches up.
+# --no-cache leaves no package index behind in the image.
+RUN apk upgrade --no-cache
+
 # The app is started with node directly, so npm, npx, corepack and yarn from
 # the base image aren't needed at runtime. Removing them takes their bundled
 # dependencies out of the image, which is where every Trivy finding came from.
