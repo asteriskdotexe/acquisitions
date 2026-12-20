@@ -12,7 +12,10 @@ jest.unstable_mockModule('@arcjet/node', () => ({
 jest.unstable_mockModule('#config/arcjet.js', () => ({
   default: {
     withRule: jest.fn(() => ({
-      protect: jest.fn(async () => ({ isDenied: () => false })),
+      protect: jest.fn(async () => ({
+        isDenied: () => false,
+        isErrored: () => false,
+      })),
     })),
   },
 }));
@@ -43,6 +46,7 @@ const authCookie = user => `token=${jwttoken.sign(user)}`;
 // A denied Arcjet decision for one reason: 'bot', 'shield' or 'rateLimit'
 const deniedDecision = kind => ({
   isDenied: () => true,
+  isErrored: () => false,
   reason: {
     isBot: () => kind === 'bot',
     isShield: () => kind === 'shield',
@@ -129,7 +133,7 @@ describe('blocked requests', () => {
     expect(response.headers['retry-after']).toBe('60');
     expect(response.body).toEqual({
       error: 'Too Many Requests',
-      message: 'User request limit exceeded (10 per minute), slow down.',
+      message: 'Rate limit exceeded. Please wait a moment and try again.',
     });
     expect(listingsService.getListings).not.toHaveBeenCalled();
   });

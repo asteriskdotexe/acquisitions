@@ -62,8 +62,8 @@ ENV NODE_ENV=production
 RUN apk upgrade --no-cache
 
 # The app is started with node directly, so npm, npx, corepack and yarn from
-# the base image aren't needed at runtime. Removing them takes their bundled
-# dependencies out of the image, which is where every Trivy finding came from.
+# the base image aren't needed at runtime. Removing them also removes their
+# bundled dependencies, which Trivy often flagged for vulnerabilities.
 RUN rm -rf /usr/local/lib/node_modules \
   /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
   /usr/local/bin/yarn /usr/local/bin/yarnpkg /opt/yarn-*
